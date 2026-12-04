@@ -66,6 +66,7 @@ export class DefianceApiError extends Error {
     public readonly status: number,
     public readonly body: unknown,
     public readonly retryAfter: string | null,
+    public readonly rawBody?: string,
   ) {
     super(`Defiance request failed (HTTP ${status})`);
     this.name = "DefianceApiError";
@@ -144,7 +145,7 @@ class Transport {
       const raw = await response.text();
       let detail: unknown = raw || null;
       try { detail = JSON.parse(raw); } catch { /* Some routes return empty bodies or plain text. */ }
-      throw new DefianceApiError(response.status, detail, response.headers.get("retry-after"));
+      throw new DefianceApiError(response.status, detail, response.headers.get("retry-after"), raw);
     }
     return response;
   }

@@ -1,3 +1,6 @@
+import { DefianceApiError, DefianceClient, STUDIO_URL } from './client.js';
+import type { components as StudioModels } from './generated/studio.js';
+
 export interface SseEvent<T = unknown> {
   readonly event: string;
   readonly id?: string;
@@ -8,7 +11,13 @@ export interface SseEvent<T = unknown> {
 
 export type StudioChatChunk<T = unknown> =
   | { readonly kind: 'sse'; readonly event: SseEvent<T> }
-  | { readonly kind: 'json'; readonly status: number; readonly data: T };
+  | {
+      readonly kind: 'json';
+      readonly status: number;
+      readonly data: T;
+      /** Read the current job with the original signed jobId and the session that created it. */
+      readonly poll?: (signal?: AbortSignal) => Promise<StudioModels['schemas']['QuantJob']>;
+    };
 
 export class StreamHttpError extends Error {
   readonly status: number;
@@ -234,6 +243,8 @@ export interface StudioChatStreamOptions {
   history?: Array<{ role: 'user' | 'dee'; text: string }>;
   graph?: Record<string, unknown> | null;
   report?: Record<string, unknown> | null;
+  /** Reuse this client's credentials, cookie jar and connection settings for the start and all polls. */
+  client?: DefianceClient;
   bearerToken?: string;
   baseUrl?: string;
   origin?: string;
@@ -250,34 +261,33 @@ export interface StudioChatStreamOptions {
 export async function* streamStudioChat<T = unknown>(
   options: StudioChatStreamOptions,
 ): AsyncGenerator<StudioChatChunk<T>, void, void> {
-  const base = (options.baseUrl ?? 'https://defiance.so').replace(/\/$/, '');
-  const origin = options.origin ?? 'https://defiance.so';
-  const fetcher = options.fetch ?? globalThis.fetch;
+  const client = options.client ?? new DefianceClient({
+    studioUrl: options.baseUrl,
+    origin: options.origin ?? STUDIO_URL,
+    walletSession: options.bearerToken,
+    fetch: options.fetch,
+  });
   const wantStream = options.stream !== false;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: wantStream ? 'text/event-stream, application/json' : 'application/json',
-    Origin: origin,
-  };
-  if (options.bearerToken) {
-    headers.Authorization = `Bearer ${options.bearerToken}`;
-  }
-  const url = wantStream ? `${base}/api/dee/studio-chat/?stream=1` : `${base}/api/dee/studio-chat/`;
-  const res = await openResponse(
-    url,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
+  let res: Response;
+  try {
+    res = await client.studio.requestRaw('POST', '/api/dee/studio-chat/', {
+      query: wantStream ? { stream: '1' } : undefined,
+      accept: wantStream ? 'text/event-stream, application/json' : 'application/json',
+      body: {
         prompt: options.prompt,
-        ...(options.history ? { history: options.history } : {}),
-        ...(options.graph !== undefined ? { graph: options.graph } : {}),
-        ...(options.report !== undefined ? { report: options.report } : {}),
-      }),
+        history: options.history,
+        // Research accepts a draft graph as context, including partially built graphs.
+        graph: options.graph as StudioModels['schemas']['FlowGraph'] | null | undefined,
+        report: options.report,
+      },
       signal: options.signal,
-    },
-    fetcher,
-  );
+    });
+  } catch (error) {
+    if (error instanceof DefianceApiError) {
+      throw new StreamHttpError(error.status, error.rawBody ?? '', error.retryAfter ?? undefined);
+    }
+    throw error;
+  }
   const media = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
   if (media === 'text/event-stream') {
     if (!res.body) throw new Error('Studio chat SSE response had no body stream');
@@ -287,5 +297,10 @@ export async function* streamStudioChat<T = unknown>(
     return;
   }
   const data = (await res.json()) as T;
-  yield { kind: 'json', status: res.status, data };
+  const jobId = data && typeof data === 'object' && 'jobId' in data ? data.jobId : undefined;
+  if (typeof jobId === 'string' && jobId.length > 0) {
+    yield { kind: 'json', status: res.status, data, poll: signal => client.studio.getResearch(jobId, signal) };
+  } else {
+    yield { kind: 'json', status: res.status, data };
+  }
 }

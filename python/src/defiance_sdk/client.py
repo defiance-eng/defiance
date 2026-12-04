@@ -635,8 +635,8 @@ class DefianceClient:
     def stream_account(
         self,
         *,
-        vault: str | None = None,
-        portfolio: str | None = None,
+        vault: bool | str | None = None,
+        portfolio: bool | str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> Iterator[SseEvent]:
         """Subscribe to `GET /v1/account/stream` SSE snapshots."""
@@ -974,8 +974,8 @@ class AsyncDefianceClient:
     async def stream_account(
         self,
         *,
-        vault: str | None = None,
-        portfolio: str | None = None,
+        vault: bool | str | None = None,
+        portfolio: bool | str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> AsyncIterator[SseEvent]:
         """Async subscribe to `GET /v1/account/stream` SSE snapshots."""

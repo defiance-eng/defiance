@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hashTypedData } from "viem";
+import { DefianceClient } from "../dist/client.js";
 import {
   HYPEREVM_CHAIN_ID,
   HYPEREVM_DEPLOYMENT,
@@ -271,6 +272,87 @@ test("SSE parser handles split CRLF across chunks, heartbeats, multiline data, E
     },
     (err) => err instanceof StreamHttpError && err.status === 429 && err.retryAfter === "2",
   );
+});
+
+test("a buffered chat keeps each guest's cookie and original signed job ID for every poll", async () => {
+  const jobs = new Map();
+  const fetch = async (target, init) => {
+    const url = new URL(target);
+    const headers = new Headers(init.headers);
+    assert.equal(url.pathname, "/api/dee/studio-chat/");
+    if (init.method === "POST") {
+      assert.equal(headers.get("cookie"), null);
+      assert.equal(headers.get("origin"), "https://defiance.so");
+      assert.equal(url.searchParams.get("stream"), "1");
+      assert.match(headers.get("accept"), /text\/event-stream/);
+      const id = String(jobs.size + 1);
+      const jobId = id + "." + id.repeat(64);
+      const cookie = "dee_quant_guest=guest" + id;
+      jobs.set(jobId, { cookie, polls: 0 });
+      return Response.json({ jobId }, {
+        status: 202,
+        headers: { "Set-Cookie": cookie + "; Path=/api/dee/studio-chat; HttpOnly; Secure; SameSite=Strict" },
+      });
+    }
+    assert.equal(init.method, "GET");
+    const job = jobs.get(url.searchParams.get("jobId"));
+    assert.ok(job, "each poll must send the original signed ID");
+    assert.equal(headers.get("cookie"), job.cookie);
+    job.polls++;
+    return Response.json({ jobId: "unsigned-pod-id", status: job.polls === 1 ? "running" : "done" });
+  };
+
+  const start = async () => {
+    const chunks = [];
+    for await (const chunk of streamStudioChat({ prompt: "Compare two signals", fetch })) chunks.push(chunk);
+    assert.equal(chunks.length, 1);
+    return chunks[0];
+  };
+  const first = await start();
+  const second = await start();
+  assert.notEqual(first.data.jobId, second.data.jobId);
+  assert.equal((await first.poll()).status, "running");
+  assert.equal((await second.poll()).status, "running");
+  assert.equal((await first.poll()).status, "done");
+  assert.equal((await second.poll()).status, "done");
+});
+
+test("a caller-provided Studio client shares credentials and cookies with the chat helper", async () => {
+  const signal = new AbortController().signal;
+  const jobId = "research." + "a".repeat(64);
+  const client = new DefianceClient({
+    studioUrl: "https://studio.example",
+    origin: "https://app.example",
+    walletSession: () => "test-session",
+    fetch: async (target, init) => {
+      const url = new URL(target);
+      const headers = new Headers(init.headers);
+      assert.equal(url.origin, "https://studio.example");
+      assert.equal(headers.get("origin"), "https://app.example");
+      assert.equal(headers.get("authorization"), "Bearer test-session");
+      assert.equal(init.signal, signal);
+      if (init.method === "POST") {
+        assert.equal(url.search, "");
+        assert.equal(headers.get("accept"), "application/json");
+        assert.deepEqual(JSON.parse(init.body), { prompt: "Review", graph: { nodes: [] } });
+        return Response.json({ jobId }, { headers: { "Set-Cookie": "dee_quant_guest=test; Path=/api/dee/studio-chat; Secure" } });
+      }
+      assert.equal(headers.get("cookie"), "dee_quant_guest=test");
+      assert.equal(url.searchParams.get("jobId"), jobId);
+      return Response.json({ status: "done" });
+    },
+  });
+  for await (const chunk of streamStudioChat({ client, prompt: "Review", graph: { nodes: [] }, stream: false, signal })) {
+    assert.equal((await chunk.poll(signal)).status, "done");
+    assert.equal((await client.studio.getResearch(chunk.data.jobId, signal)).status, "done");
+  }
+});
+
+test("Studio chat start still surfaces the stream HTTP error with its exact response text", async () => {
+  const body = '{ "code": "ai_limit" }';
+  const fetch = async () => new Response(body, { status: 429, headers: { "Retry-After": "2" } });
+  await assert.rejects(streamStudioChat({ prompt: "Review", fetch }).next(), error =>
+    error instanceof StreamHttpError && error.status === 429 && error.retryAfter === "2" && error.body === body);
 });
 
 test("FlowBuilder builds valid FlowGraph and validates catalog count", () => {

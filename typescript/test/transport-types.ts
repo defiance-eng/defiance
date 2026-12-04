@@ -1,4 +1,4 @@
-import { DefianceClient } from "../dist/index.js";
+import { DefianceClient, streamStudioChat } from "../dist/index.js";
 const client = new DefianceClient();
 async function check() {
   const page = await client.markets.list({ limit: 2 });
@@ -9,6 +9,12 @@ async function check() {
   refs.next;
   const run = await client.studio.backtest({ id: crypto.randomUUID(), prompt: "Backtest BTC" });
   run.result?.report?.data_hash;
+  for await (const part of streamStudioChat({ client, prompt: "Review my flow" })) {
+    if (part.kind === "json" && part.poll) {
+      const job = await part.poll(AbortSignal.timeout(1000));
+      job.result?.proposal?.graph;
+    }
+  }
   // @ts-expect-error Restrict calls to the paths in the public specification.
   await client.core.request("GET", "/v1/provider/quotes");
   // @ts-expect-error Selecting an item requires the id.

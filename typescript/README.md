@@ -56,7 +56,24 @@ if (job.status === "done") console.log(job.result?.reply, job.result?.report?.re
 else console.error("Backtest failed", job.result?.reply);
 ```
 
-For a saved flow, send `{ id, flow }` in place of the prompt. Quant research chat uses a separate protocol. Start it with `POST /api/dee/studio-chat/`, then poll its server-issued `jobId` with `client.studio.getResearch(jobId)`. If requesting a stream, inspect the response’s content type. Buffered hosts can return a JSON job even when you requested SSE.
+For a saved flow, send `{ id, flow }` in place of the prompt.
+
+## Read a Studio research chat
+
+`streamStudioChat` yields events when Studio streams the response. A buffered host returns a JSON job. Call the job's `poll()` to read its current status. Each poll uses the original signed job ID and the guest cookie or wallet session from the start request.
+
+```ts
+import { DefianceClient, streamStudioChat } from "defiance-sdk";
+
+const client = new DefianceClient();
+const signal = AbortSignal.timeout(120_000);
+for await (const part of streamStudioChat({ client, prompt: "Compare two BTC momentum signals", signal })) {
+  if (part.kind === "sse") console.log(part.event.data);
+  else if (part.poll) console.log(await part.poll(signal));
+}
+```
+
+Call `poll()` again for later updates. It also works when you omit `client`. If you supply a client, you can call `client.studio.getResearch(jobId)` with the signed ID from the start response.
 
 ## Authenticate a wallet
 
