@@ -1,0 +1,123 @@
+# Defiance SDK for TypeScript
+
+Discover markets on the Defiance venue and build, backtest and deploy strategies in Defiance AI Studio. Public reads work without credentials.
+
+## Install from source
+
+Use Node.js 20 or later. From the `typescript` directory, install the locked dependencies, run the tests and build the package archive.
+
+```sh
+npm ci
+npm test
+npm pack
+```
+
+Install that archive in your application.
+
+```sh
+npm install /path/to/defiance-sdk-0.1.0.tgz
+```
+
+## Read markets
+
+```ts
+import { DefianceClient } from "defiance-sdk";
+
+const client = new DefianceClient();
+const page = await client.markets.list({ limit: 5 });
+for (const market of page.items) console.log(market.id, market.name);
+
+const pairs = await client.studio.flowMarkets();
+for (const pair of pairs) console.log(pair.asset, pair.feedSymbol);
+```
+
+Keep the original market filters and page size when passing the opaque `nextCursor` to your next request. For Studio’s attention or views references, `flowMarkets({ kind: "views" })` returns `items` and a nullable `next`.
+
+## Run a Studio backtest
+
+Use the same client and job ID for polling. Node keeps a client-local cookie jar for guest research. Create a separate client for each person in a server application.
+
+```ts
+import { DefianceClient } from "defiance-sdk";
+
+const client = new DefianceClient();
+const signal = AbortSignal.timeout(120_000);
+const id = crypto.randomUUID();
+let job = await client.studio.backtest({
+  id,
+  prompt: "Backtest buying ETH after a 5% daily drop and holding for seven days.",
+}, signal);
+
+while (job.status === "queued") {
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  job = await client.studio.getBacktest(id, signal);
+}
+if (job.status === "done") console.log(job.result?.reply, job.result?.report?.return_pct);
+else console.error("Backtest failed", job.result?.reply);
+```
+
+For a saved flow, send `{ id, flow }` in place of the prompt. Quant research chat uses a separate protocol. Start it with `POST /api/dee/studio-chat/`, then poll its server-issued `jobId` with `client.studio.getResearch(jobId)`. If requesting a stream, inspect the response’s content type. Buffered hosts can return a JSON job even when you requested SSE.
+
+## Authenticate a wallet
+
+Pass the wallet address to `auth.challenge`. Show the message and ask the connected wallet to sign those exact bytes as an EIP-191 message. Pass its signature to `auth.verify`. An integrator supplies the signing UI.
+
+```ts
+import { DefianceClient } from "defiance-sdk";
+
+export async function openSession(address: string, signMessage: (message: string) => Promise<string>) {
+  const client = new DefianceClient();
+  const challenge = await client.auth.challenge(address);
+  const signature = await signMessage(challenge.message);
+  return client.auth.verify(address, challenge.nonce, signature);
+}
+```
+
+An authenticated client takes a session token or a callback that supplies the current token. Supply the same allowed origin you used at sign-in. In a browser, Defiance checks the actual page origin. The site’s browser-session handle requires its matching HttpOnly cookie and belongs to the site relay. Use a direct core wallet session with the core API.
+
+```ts
+const authenticated = new DefianceClient({
+  origin: "https://defiance.so",
+  walletSession: () => process.env.DEFIANCE_BEARER_TOKEN,
+});
+const account = await authenticated.core.request("GET", "/v1/account");
+```
+
+To open and renew sessions with a viem account, adapt its `signMessage` callback. The session manager signs on first use, reuses the token and requests a fresh signature shortly before expiry. Concurrent calls share a single sign-in.
+
+```ts
+import type { LocalAccount } from "viem";
+import { createWalletSessionManager, DefianceClient } from "defiance-sdk";
+
+export function clientForAccount(account: LocalAccount) {
+  const origin = "https://defiance.so";
+  const walletSession = createWalletSessionManager({
+    address: account.address,
+    signMessage: message => account.signMessage({ message }),
+  }, { origin });
+  return new DefianceClient({ origin, walletSession });
+}
+```
+
+Each credential goes only to operations that declare its scheme. The Studio cash-move relay takes a distinct Privy user access token and an already authorized batch. Issuing a wallet session alone cannot authorize that move.
+
+## Use the full API reference
+
+`client.core.request` and `client.studio.request` accept method and path literals from the two public OpenAPI specifications. The TypeScript compiler checks path, query and JSON body parameters. Calls decode JSON responses, HTML reports, SSE streams and empty responses based on the returned status and media type. Use `requestRaw` when you need response headers.
+
+```ts
+const first = page.items.at(0);
+if (first) {
+  const market = await client.core.request("GET", "/v1/markets/{id}", { path: { id: first.id } });
+  console.log(market);
+}
+const stats = await client.studio.request("GET", "/api/dee/vault-stats/");
+```
+
+Supply an `AbortSignal` to cancel a call. HTTP failures throw `DefianceApiError` with `status`, `body` and `retryAfter`. Transport errors and aborts propagate from Fetch. The transport sends each call once. After an interrupted submission, use the existing intent, confirmation or job ID to check what happened.
+
+When Studio returns `confirmation`, show its `summary` and `expires` to the account holder. A separate call to the strategy action `confirm_live` with the original `previewId` submits the approved terms. Core trading uses the quote’s signed payload and its own intent lifecycle.
+
+## Development
+
+The generated TypeScript interfaces and runtime route table ship with the source tree. To refresh them from a matching API reference, run `npm run generate -- /path/to/api-reference`. The default looks for the sibling `defiance-api-doc/api-reference` directory. Run `npm test` after generation.
