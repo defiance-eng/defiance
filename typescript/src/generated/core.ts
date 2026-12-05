@@ -5200,7 +5200,7 @@ export interface operations {
                     /** @example 100000 */
                     threshold: number;
                     /**
-                     * @description Numeric X post ID
+                     * @description Numeric X post ID: up to 19 digits, no leading zero, and at most 9223372036854775807 (signed 64-bit). Larger values get a 422.
                      * @example 2128854714234073096
                      */
                     tweet_id: string;
