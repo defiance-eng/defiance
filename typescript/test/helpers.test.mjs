@@ -22,7 +22,7 @@ import {
   createWalletSessionManager,
   signHouseQuote,
 } from "../dist/signing.js";
-import { parseSseStream, streamDee, streamStudioChat, StreamHttpError } from "../dist/streams.js";
+import { parseSseStream, streamAccount, streamDee, streamStudioChat, StreamHttpError } from "../dist/streams.js";
 
 test("NVIDIA forward-close digest matches Core's fixed execution-rules vector", () => {
   // The pre-cutover chain and synthetic House reproduce the Rust and frontend fixtures.
@@ -197,7 +197,7 @@ test("authenticateWithWallet sends Origin header on challenge and verify", async
 test("SSE parser handles split CRLF across chunks, heartbeats, multiline data, EOF, and stream errors", async () => {
   // Split \r and \n across separate chunks to ensure no spurious blank-line event flush.
   const chunks = [
-    ": heartbeat\r",
+    "\ufeff: heartbeat\r",
     "\n\r",
     "\n",
     "event: dee\r",
@@ -206,7 +206,7 @@ test("SSE parser handles split CRLF across chunks, heartbeats, multiline data, E
     "\"events\":[{\"seq\":1,\"at\":\"2026-12-04T20:00:00Z\",\"kind\":\"buy\",\"detail\":null}]}\r",
     "\n\r",
     "\n",
-    // Final frame terminated directly by EOF (no trailing blank line)
+    // A connection may close before the blank line that completes a frame.
     "event: dee\ndata: {\"state\":{\"enabled\":false},\"events\":[]}",
   ];
   const stream = new ReadableStream({
@@ -220,13 +220,11 @@ test("SSE parser handles split CRLF across chunks, heartbeats, multiline data, E
   for await (const evt of parseSseStream(stream)) {
     events.push(evt);
   }
-  assert.equal(events.length, 2);
+  assert.equal(events.length, 1);
   assert.equal(events[0].event, "dee");
   assert.equal(events[0].id, "7");
   assert.equal(events[0].data.state.enabled, true);
   assert.equal(events[0].data.events[0].seq, 1);
-  assert.equal(events[1].event, "dee");
-  assert.equal(events[1].data.state.enabled, false);
 
   // Distinguish JSON async job response vs SSE stream on studio-chat
   const jsonChunks = [];
@@ -272,6 +270,28 @@ test("SSE parser handles split CRLF across chunks, heartbeats, multiline data, E
     },
     (err) => err instanceof StreamHttpError && err.status === 429 && err.retryAfter === "2",
   );
+});
+
+test("both Core stream helpers use the validated service origin and redirect policy", async () => {
+  for (const [open, expected] of [[streamAccount, "/v1/account/stream"], [streamDee, "/v1/dee/stream"]]) {
+    let calls = 0;
+    const options = { bearerToken: "fixture", fetch: async (url, init) => {
+      calls++;
+      assert.equal(url.origin, "http://127.0.0.1:8000");
+      assert.equal(url.pathname, expected);
+      assert.equal(init.redirect, "error");
+      assert.equal(init.headers.get("Authorization"), "Bearer fixture");
+      assert.equal(init.headers.get("Accept"), "text/event-stream");
+      assert.equal(init.headers.get("Origin"), "https://defiance.so");
+      return new Response("event: test\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    }};
+    await assert.rejects(open({ ...options, baseUrl: "http://example.invalid" }).next(), TypeError);
+    assert.equal(calls, 0);
+    const stream = open({ ...options, baseUrl: "http://127.0.0.1:8000" });
+    assert.equal((await stream.next()).value.event, "test");
+    await stream.return();
+    assert.equal(calls, 1);
+  }
 });
 
 test("a buffered chat keeps each guest's cookie and original signed job ID for every poll", async () => {
@@ -367,4 +387,24 @@ test("FlowBuilder builds valid FlowGraph and validates catalog count", () => {
   assert.equal(flow.homeMarket, "BTC");
   assert.deepEqual(validateFlowGraph(flow), []);
   assert.ok(validateFlowGraph({ ...flow, edges: [{ id: "bad", from: "n-data", fromPort: "out", to: "missing", toPort: "in" }] }).length > 0);
+});
+
+test("edits to graph inputs and previously built graphs cannot affect sibling builds", () => {
+  const params = { sizeUsd: 10 };
+  const builder = new FlowBuilder("sizing", "Sizing").market("BTC")
+    .reference({ id: "ref", kind: "attention", name: "Reference" })
+    .node("size", "risk-size", params).node("order", "act-buy", {}).connect("size", "order");
+  const original = builder.build();
+  const edited = builder.build();
+  params.sizeUsd = 40;
+  edited.nodes[0].params.sizeUsd = 200;
+  edited.nodes[1].x = 999;
+  edited.edges[0].fromPort = "edited";
+  edited.references[0].name = "edited";
+  edited.markets[0].asset = "ETH";
+  assert.equal(original.nodes[0].params.sizeUsd, 10);
+  assert.equal(original.edges[0].fromPort, "out");
+  assert.equal(original.references[0].name, "Reference");
+  assert.equal(original.markets[0].asset, "BTC");
+  assert.deepEqual(original, builder.build());
 });

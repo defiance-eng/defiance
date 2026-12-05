@@ -147,7 +147,7 @@ export class FlowBuilder {
       ...(coords?.title ? { title: coords.title } : {}),
       x: coords?.x ?? 24 + idx * 420,
       y: coords?.y ?? 108,
-      params,
+      params: { ...params },
     });
     return this;
   }
@@ -174,10 +174,10 @@ export class FlowBuilder {
       name: this.name,
       version: this.version,
       ...(this.homeMarket ? { homeMarket: this.homeMarket } : {}),
-      ...(this.markets.length > 0 ? { markets: [...this.markets] } : {}),
-      ...(this.references.length > 0 ? { references: [...this.references] } : {}),
-      nodes: [...this.nodes],
-      edges: [...this.edges],
+      ...(this.markets.length > 0 ? { markets: this.markets.map(market => ({ ...market })) } : {}),
+      ...(this.references.length > 0 ? { references: this.references.map(ref => ({ ...ref })) } : {}),
+      nodes: this.nodes.map(node => ({ ...node, params: { ...node.params } })),
+      edges: this.edges.map(edge => ({ ...edge })),
     };
     const errors = validateFlowGraph(graph);
     if (errors.length > 0) {

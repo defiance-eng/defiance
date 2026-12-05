@@ -101,12 +101,32 @@ function requestUrl(base: string, path: string, options: TransportOptions): URL 
 }
 
 const nodeRuntime = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
+// Studio binds each guest's stored results to a separate HttpOnly cookie for each job type.
+const guestJobCookies: Readonly<Record<string, string | undefined>> = {
+  "/api/dee/backtest/": "dee_replay_guest",
+  "/api/dee/studio-chat/": "dee_quant_guest",
+};
+
+function waitForGuestCookie(pending: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return pending;
+  signal.throwIfAborted();
+  return new Promise(resolve => {
+    const onAbort = () => resolve();
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
+}
+
 class Transport {
   private readonly bases: Record<Surface, string>;
   private readonly origin: string;
   private readonly fetcher: typeof fetch;
   /** One in-memory jar per client. Node fetch has no browser cookie store. */
   private readonly cookies = nodeRuntime ? new CookieJar() : undefined;
+  private readonly guestStarts = new Map<string, Promise<void>>();
 
   constructor(private readonly config: ClientOptions) {
     this.bases = { core: serviceOrigin(config.coreUrl ?? CORE_URL), studio: serviceOrigin(config.studioUrl ?? STUDIO_URL) };
@@ -122,30 +142,64 @@ class Transport {
     const headers = new Headers({ Accept: options.accept ?? "application/json" });
     const serialized = options.body === undefined ? undefined : JSON.stringify(options.body);
     if (serialized !== undefined) headers.set("Content-Type", "application/json");
+    if (path === "/api/dee/strategies/" && method === "POST" && options.body && typeof options.body === "object"
+        && "action" in options.body && options.body.action === "close_position" && "closeFraction" in options.body) {
+      const fraction = options.body.closeFraction;
+      if (fraction !== undefined && (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction < 0.1 || fraction > 1)) {
+        throw new RangeError("closeFraction must be a number from 0.1 through 1");
+      }
+    }
     const source = operation.credential ? this.config[operation.credential] : undefined;
     const token = typeof source === "function" ? await source() : source;
     if (token) headers.set("Authorization", "Bearer " + token);
     // On the web the browser supplies the page origin and any same-site cookies.
     if (nodeRuntime && (operation.origin || token)) headers.set("Origin", this.origin);
-    if (this.cookies) {
-      const cookie = this.cookies.getCookieStringSync(url.href);
-      if (cookie) headers.set("Cookie", cookie);
-    }
-    const response = await this.fetcher(url, {
+    const dispatch = () => this.fetchWithCookies(url, {
       method, headers, body: serialized, signal: options.signal,
       redirect: "error", credentials: "include", cache: "no-store",
     });
-    if (this.cookies) {
-      for (const header of response.headers.getSetCookie()) {
-        // Host-only cookies keep separate services and caller-configured origins isolated.
-        if (!/;\s*domain\s*=/i.test(header)) this.cookies.setCookieSync(header, url.href, { ignoreError: true });
-      }
-    }
+    const guestCookie = !token && surface === "studio" && method === "POST" ? guestJobCookies[path] : undefined;
+    const response = guestCookie ? await this.startGuestJob(url, guestCookie, options.signal, dispatch) : await dispatch();
     if (!response.ok) {
       const raw = await response.text();
       let detail: unknown = raw || null;
       try { detail = JSON.parse(raw); } catch { /* Some routes return empty bodies or plain text. */ }
       throw new DefianceApiError(response.status, detail, response.headers.get("retry-after"), raw);
+    }
+    return response;
+  }
+
+  private async startGuestJob(url: URL, cookieName: string, signal: AbortSignal | undefined, dispatch: () => Promise<Response>): Promise<Response> {
+    // A browser manages HttpOnly cookies itself. In that case serialize starts until their headers arrive.
+    while (!this.cookies?.getCookiesSync(url.href).some(cookie => cookie.key === cookieName)) {
+      signal?.throwIfAborted();
+      const pending = this.guestStarts.get(cookieName);
+      if (pending) {
+        await waitForGuestCookie(pending, signal);
+        signal?.throwIfAborted();
+        continue;
+      }
+      let release!: () => void;
+      this.guestStarts.set(cookieName, new Promise<void>(resolve => { release = resolve; }));
+      try {
+        return await dispatch();
+      } finally {
+        this.guestStarts.delete(cookieName);
+        release();
+      }
+    }
+    return dispatch();
+  }
+
+  private async fetchWithCookies(url: URL, init: RequestInit & { headers: Headers }): Promise<Response> {
+    const cookie = this.cookies?.getCookieStringSync(url.href);
+    if (cookie) init.headers.set("Cookie", cookie);
+    const response = await this.fetcher(url, init);
+    if (this.cookies) {
+      for (const header of response.headers.getSetCookie()) {
+        // Host-only cookies keep separate services and caller-configured origins isolated.
+        if (!/;\s*domain\s*=/i.test(header)) this.cookies.setCookieSync(header, url.href, { ignoreError: true });
+      }
     }
     return response;
   }

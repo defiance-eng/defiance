@@ -11,7 +11,8 @@ const routes = {};
 
 for (const [surface, filename] of [["core", "openapi.json"], ["studio", "studio.json"]]) {
   const source = JSON.parse(await readFile(resolve(specDir, filename), "utf8"));
-  const types = await openapiTS(source, { alphabetize: true });
+  // The server applies defaults when a caller omits an optional request property.
+  const types = await openapiTS(source, { alphabetize: true, defaultNonNullable: false });
   await writeFile(new URL(surface + ".ts", output), banner + astToString(types));
   const operations = {};
   for (const [path, item] of Object.entries(source.paths)) {

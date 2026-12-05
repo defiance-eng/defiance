@@ -35,7 +35,7 @@ export class StreamHttpError extends Error {
 
 /**
  * Parse a Web ReadableStream of UTF-8 Server-Sent Events frames.
- * Handles CR, LF, and CRLF split across arbitrary chunk boundaries, plus EOF.
+ * Handles CR, LF, and CRLF split across arbitrary chunk boundaries. A blank line completes an event.
  */
 export async function* parseSseStream<T = unknown>(
   body: ReadableStream<Uint8Array>,
@@ -135,13 +135,7 @@ export async function* parseSseStream<T = unknown>(
     if (remaining.length > 0) {
       yield* consumeChunk(remaining);
     }
-    if (buffer.length > 0) {
-      const evt = processLine(buffer);
-      buffer = '';
-      if (evt) yield evt;
-    }
-    const tail = flush();
-    if (tail) yield tail;
+    // A disconnect can split a data field. Only the blank-line delimiter dispatches an event.
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -158,7 +152,7 @@ export interface CoreStreamOptions {
 export interface AccountStreamOptions extends CoreStreamOptions {
   /** Include LP vault state in each snapshot frame (default true on server). */
   vault?: boolean;
-  /** Include extended portfolio data in each snapshot frame (default false on server). */
+  /** Request a lightweight vault reference when vault is false. Defaults to false. */
   portfolio?: boolean;
 }
 
@@ -172,43 +166,35 @@ export interface DeeStreamEventPayload {
   }>;
 }
 
-async function openResponse(
-  url: string,
-  init: RequestInit,
-  fetcher: typeof globalThis.fetch,
-): Promise<Response> {
-  const res = await fetcher(url, init);
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new StreamHttpError(res.status, text, res.headers.get('retry-after') ?? undefined);
+function coreStreamClient(options: CoreStreamOptions) {
+  return new DefianceClient({
+    coreUrl: options.baseUrl,
+    origin: options.origin,
+    walletSession: options.bearerToken,
+    fetch: options.fetch,
+  }).core;
+}
+
+async function streamResponse(pending: Promise<Response>): Promise<Response> {
+  try {
+    return await pending;
+  } catch (error) {
+    if (error instanceof DefianceApiError) {
+      throw new StreamHttpError(error.status, error.rawBody ?? '', error.retryAfter ?? undefined);
+    }
+    throw error;
   }
-  return res;
 }
 
 /** Subscribe to Core `GET /v1/account/stream` SSE updates (max 5 minutes per connection). */
 export async function* streamAccount<T = Record<string, unknown>>(
   options: AccountStreamOptions,
 ): AsyncGenerator<SseEvent<T>, void, void> {
-  const base = (options.baseUrl ?? 'https://api.defiance.so').replace(/\/$/, '');
-  const origin = options.origin ?? 'https://defiance.so';
-  const fetcher = options.fetch ?? globalThis.fetch;
-  const url = new URL(`${base}/v1/account/stream`);
-  if (options.vault !== undefined) url.searchParams.set('vault', String(options.vault));
-  if (options.portfolio !== undefined) url.searchParams.set('portfolio', String(options.portfolio));
-
-  const res = await openResponse(
-    url.toString(),
-    {
-      method: 'GET',
-      headers: {
-        Origin: origin,
-        Authorization: `Bearer ${options.bearerToken}`,
-        Accept: 'text/event-stream',
-      },
-      signal: options.signal,
-    },
-    fetcher,
-  );
+  const res = await streamResponse(coreStreamClient(options).requestRaw('GET', '/v1/account/stream', {
+    query: { vault: options.vault, portfolio: options.portfolio },
+    accept: 'text/event-stream',
+    signal: options.signal,
+  }));
   if (!res.body) throw new Error('Account SSE response had no body stream');
   yield* parseSseStream<T>(res.body, true);
 }
@@ -217,23 +203,9 @@ export async function* streamAccount<T = Record<string, unknown>>(
 export async function* streamDee(
   options: CoreStreamOptions,
 ): AsyncGenerator<SseEvent<DeeStreamEventPayload>, void, void> {
-  const base = (options.baseUrl ?? 'https://api.defiance.so').replace(/\/$/, '');
-  const origin = options.origin ?? 'https://defiance.so';
-  const fetcher = options.fetch ?? globalThis.fetch;
-
-  const res = await openResponse(
-    `${base}/v1/dee/stream`,
-    {
-      method: 'GET',
-      headers: {
-        Origin: origin,
-        Authorization: `Bearer ${options.bearerToken}`,
-        Accept: 'text/event-stream',
-      },
-      signal: options.signal,
-    },
-    fetcher,
-  );
+  const res = await streamResponse(coreStreamClient(options).requestRaw('GET', '/v1/dee/stream', {
+    accept: 'text/event-stream', signal: options.signal,
+  }));
   if (!res.body) throw new Error('Dee SSE response had no body stream');
   yield* parseSseStream<DeeStreamEventPayload>(res.body, true);
 }
@@ -268,26 +240,18 @@ export async function* streamStudioChat<T = unknown>(
     fetch: options.fetch,
   });
   const wantStream = options.stream !== false;
-  let res: Response;
-  try {
-    res = await client.studio.requestRaw('POST', '/api/dee/studio-chat/', {
-      query: wantStream ? { stream: '1' } : undefined,
-      accept: wantStream ? 'text/event-stream, application/json' : 'application/json',
-      body: {
-        prompt: options.prompt,
-        history: options.history,
-        // Research accepts a draft graph as context, including partially built graphs.
-        graph: options.graph as StudioModels['schemas']['FlowGraph'] | null | undefined,
-        report: options.report,
-      },
-      signal: options.signal,
-    });
-  } catch (error) {
-    if (error instanceof DefianceApiError) {
-      throw new StreamHttpError(error.status, error.rawBody ?? '', error.retryAfter ?? undefined);
-    }
-    throw error;
-  }
+  const res = await streamResponse(client.studio.requestRaw('POST', '/api/dee/studio-chat/', {
+    query: wantStream ? { stream: '1' } : undefined,
+    accept: wantStream ? 'text/event-stream, application/json' : 'application/json',
+    body: {
+      prompt: options.prompt,
+      history: options.history,
+      // Research accepts a draft graph as context, including partially built graphs.
+      graph: options.graph as StudioModels['schemas']['FlowGraph'] | null | undefined,
+      report: options.report,
+    },
+    signal: options.signal,
+  }));
   const media = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
   if (media === 'text/event-stream') {
     if (!res.body) throw new Error('Studio chat SSE response had no body stream');

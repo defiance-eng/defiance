@@ -499,12 +499,12 @@ export interface paths {
         };
         /**
          * Read your saved workspace
-         * @description workspace is null when this wallet has no saved workspace. Workspace authentication uses the URL origin seen by the site. A reverse proxy that changes that origin can cause a valid session to be refused.
+         * @description workspace is null when this wallet has no saved workspace. The site verifies the wallet session against the request origin and uses the public host when the Origin header is absent. Cross-site requests return HTTP 403.
          */
         get: operations["getStudioWorkspace"];
         /**
          * Save your workspace
-         * @description Replaces the wallet’s workspace snapshot. The server adds syncedAt. The site accepts at most 512 Ki characters of JSON. Workspace authentication uses the URL origin seen by the site. A reverse proxy that changes that origin can cause a valid session to be refused.
+         * @description Replaces the wallet’s workspace snapshot. The server adds syncedAt. The site accepts at most 512 Ki characters of JSON. The site verifies the wallet session against the request origin and uses the public host when the Origin header is absent. Cross-site requests return HTTP 403.
          */
         put: operations["saveStudioWorkspace"];
         post?: never;
@@ -1556,8 +1556,11 @@ export interface components {
             action: "cancel_live";
             instrument: string;
             orderId: string;
-            /** @enum {string} */
-            venue: "hyperliquid" | "lighter" | "polymarket" | "defiance";
+            /**
+             * @description Use House run controls to manage a Defiance position.
+             * @enum {string}
+             */
+            venue: "hyperliquid" | "lighter" | "polymarket";
         } | {
             /** @enum {string} */
             action: "autonomous_status";
@@ -1641,14 +1644,21 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "close_position";
+            /**
+             * @description Portion of the open position to close, from 0.1 (10%) through 1 (100%). Omit to close the full position. The deployed executor clamps out-of-range values after preview, so clients must reject them before requesting approval.
+             * @default 1
+             */
             closeFraction?: number;
             fast?: boolean;
             instrument: string;
             notionalUsd: number;
             /** @enum {string} */
             side: "short" | "long";
-            /** @enum {string} */
-            venue: "hyperliquid" | "lighter" | "polymarket" | "defiance";
+            /**
+             * @description Use House run controls to manage a Defiance position.
+             * @enum {string}
+             */
+            venue: "hyperliquid" | "lighter" | "polymarket";
         } | {
             /** @enum {string} */
             action: "eod_reviews";
@@ -1682,18 +1692,27 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "route_agent_capital";
+            /** @description From 100000 through 1000000000000 USDC base units, inclusive, as a decimal integer string. */
             amountUnits: string;
             /** @enum {string} */
             venue: "hyperliquid" | "lighter" | "polymarket";
             walletAddress?: string;
-        } | {
+        } | ({
             /** @enum {string} */
             action: "sweep_agent_funds";
+            /** @description Required for Hyperliquid, in positive six-decimal USDC base units. The Lighter and Polymarket setups select the applicable balance. */
             amountUnits?: string;
             /** @enum {string} */
             venue: "hyperliquid" | "lighter" | "polymarket";
             walletAddress?: string;
+        } & ({
+            amountUnits: string;
+            /** @enum {string} */
+            venue: "hyperliquid";
         } | {
+            /** @enum {string} */
+            venue: "lighter" | "polymarket";
+        })) | {
             /** @enum {string} */
             action: "return_to_defiance";
             dryRun?: boolean;
@@ -2339,7 +2358,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        ticket: string | null;
+                        /**
+                         * Format: int64
+                         * @description Ticket expiry as Unix time in milliseconds, 45 seconds after issuance.
+                         */
+                        exp: number;
+                        ticket: string;
+                    } | {
+                        ticket: null;
                     } | {
                         reply: string;
                     };
@@ -4221,6 +4247,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The site refused the request origin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Resource unavailable to this caller or this feature is disabled. */
             404: {
                 headers: {
@@ -4270,6 +4303,13 @@ export interface operations {
             };
             /** @description Sign in with the required credential, or refresh an expired session. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The site refused the request origin. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

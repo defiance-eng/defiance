@@ -9,6 +9,11 @@ async function check() {
   refs.next;
   const run = await client.studio.backtest({ id: crypto.randomUUID(), prompt: "Backtest BTC" });
   run.result?.report?.data_hash;
+  await client.studio.request("POST", "/api/dee/strategies/", { body: {
+    action: "close_position", venue: "hyperliquid", instrument: "BTC", side: "long", notionalUsd: 25,
+  } });
+  // @ts-expect-error A Hyperliquid sweep requires its amount in USDC base units.
+  await client.studio.request("POST", "/api/dee/strategies/", { body: { action: "sweep_agent_funds", venue: "hyperliquid" } });
   for await (const part of streamStudioChat({ client, prompt: "Review my flow" })) {
     if (part.kind === "json" && part.poll) {
       const job = await part.poll(AbortSignal.timeout(1000));

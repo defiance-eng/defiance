@@ -1173,7 +1173,7 @@ export interface paths {
         put?: never;
         /**
          * Quote a rolling lot close
-         * @description Quotes a full close of a rolling lot (AI, compute and exchange markets): the payout, a deadline, and EIP-712 `typedData` to sign. Note the domain: `DefianceRollingClose`, version `1`, primary type `UsageClose`.
+         * @description Quotes a full close of a rolling lot (AI, compute and exchange markets): the payout, a deadline, and EIP-712 `typedData` to sign. The domain depends on the position: `DefianceRollingClose` v1 with primary type `UsageClose` for most lots, and `DefianceNvdaClose` v1 with primary type `NvdaCloseIntent` for NVIDIA forward lots. Sign `typedData` exactly as returned.
          */
         post: operations["createRollingCloseQuote"];
         delete?: never;
@@ -2599,7 +2599,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Valid wallet session and origin required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -2939,33 +2939,36 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Accepted command or idempotent existing result */
+            /** @description The message to sign, its nonce and its expiry (five minutes) */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        [key: string]: unknown;
+                        /** @description Unix seconds */
+                        expires: number;
+                        message: string;
+                        nonce: string;
                     };
                 };
             };
-            /** @description Invalid request or contract simulation rejected */
+            /** @description Invalid wallet address */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Conflicting ID or risk limit */
-            409: {
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3038,33 +3041,37 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Accepted command or idempotent existing result */
+            /** @description The wallet session */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        [key: string]: unknown;
+                        address: string;
+                        /** @description Unix seconds */
+                        expires: number;
+                        /** @description Bearer token, `0x` + 64 hex */
+                        token: string;
                     };
                 };
             };
-            /** @description Invalid request or contract simulation rejected */
+            /** @description Invalid request */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, an unknown, expired or used challenge, or a signature that does not match the wallet */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Conflicting ID or risk limit */
-            409: {
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3112,7 +3119,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Missing, expired or unknown session, or an Origin that does not match it */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3239,35 +3246,21 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Dee is off, or not this person's run */
+            /** @description Dee is off */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too many commands */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3310,7 +3303,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3326,6 +3319,13 @@ export interface operations {
             };
             /** @description Command ID already used */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3367,35 +3367,35 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
+            /** @description Invalid plan */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Dee is off, or not this person's run */
+            /** @description Dee is off */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Too many commands */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3427,35 +3427,21 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Dee is off, or not this person's run */
+            /** @description Dee is off */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too many commands */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3492,14 +3478,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3513,14 +3492,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too many commands */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3554,14 +3526,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3575,14 +3540,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too many commands */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3612,35 +3570,28 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
-            /** @description Invalid command or plan, worded for the person */
+            /** @description Dee works with X-login wallets only */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Dee is off, or not this person's run */
+            /** @description Dee is off */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Command ID already used */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too many commands */
+            /** @description Too many Dee streams are open (six per client); close one or wait a minute */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3742,22 +3693,8 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
+            /** @description The `snapshot` expired; start again from the first page */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3770,7 +3707,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3806,27 +3743,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -3834,7 +3750,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3874,27 +3790,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -3902,7 +3797,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3938,27 +3833,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -3966,7 +3840,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4002,27 +3876,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4030,7 +3883,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4066,27 +3919,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4094,7 +3926,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4132,27 +3964,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4160,7 +3971,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4200,27 +4011,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4228,7 +4018,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4264,27 +4054,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4292,7 +4061,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4330,27 +4099,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4358,7 +4106,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4401,27 +4149,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -4429,7 +4156,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4682,7 +4409,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4691,6 +4418,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4954,7 +4688,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4963,6 +4697,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5016,7 +4757,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5025,6 +4766,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5080,7 +4828,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5089,6 +4837,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5142,7 +4897,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5151,6 +4906,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5194,27 +4956,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -5222,7 +4963,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5260,27 +5001,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -5288,7 +5008,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5326,27 +5046,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -5354,7 +5053,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5393,27 +5092,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -5421,7 +5099,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5470,27 +5148,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Verified login required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Stale evidence or conditional write conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retired virtual-credit feature */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Invalid input */
             422: {
                 headers: {
@@ -5498,7 +5155,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Bounded request capacity reached */
+            /** @description Too many requests; retry after `Retry-After` seconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5687,7 +5344,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5696,6 +5353,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5794,7 +5458,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5803,6 +5467,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5858,7 +5529,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5867,6 +5538,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5920,7 +5598,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5929,6 +5607,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5982,7 +5667,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Wallet session required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6262,7 +5947,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Provider token required */
+            /** @description Missing or unlisted Origin, or no valid wallet session for it */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6271,6 +5956,13 @@ export interface operations {
             };
             /** @description Conflicting ID or risk limit */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The JSON body does not match the schema (an unknown, missing or mistyped field) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

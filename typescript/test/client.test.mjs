@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { DefianceClient, DefianceApiError } from "../dist/index.js";
 
 const json = (value, init) => Response.json(value, init);
@@ -75,6 +76,79 @@ test("guest backtests poll by their original id with a client-local path-scoped 
     ["/api/dee/flow-markets/", null, undefined],
     ["/api/dee/backtest/", null, { id }],
   ]);
+});
+
+test("concurrent first guest starts keep every research job and only serialize cookie creation", async () => {
+  for (const path of ["/api/dee/studio-chat/", "/api/dee/backtest/"]) {
+    const isChat = path.endsWith("/studio-chat/");
+    const name = isChat ? "dee_quant_guest" : "dee_replay_guest";
+    const jobs = new Map();
+    let issued = 0, active = 0, peak = 0;
+    const client = new DefianceClient({ fetch: async (url, init) => {
+      const body = init.body && JSON.parse(init.body);
+      const cookie = init.headers.get("cookie");
+      if (!body?.prompt) {
+        const job = isChat ? url.searchParams.get("jobId") : body.id;
+        return jobs.get(job) === cookie ? json({ status: "done" }) : json({}, { status: 404 });
+      }
+      const identity = cookie ?? (name + "=guest" + ++issued);
+      peak = Math.max(peak, ++active);
+      await nextTurn();
+      active--;
+      const job = isChat ? body.prompt + ".proof" : body.id;
+      jobs.set(job, identity);
+      const headers = cookie ? {} : { "Set-Cookie": identity + "; Path=" + path + "; Secure; HttpOnly" };
+      return json(isChat ? { jobId: job } : { id: job }, { status: 202, headers });
+    }});
+    const submissions = await Promise.all([1, 2, 3].map(i => client.studio.request("POST", path, {
+      body: isChat ? { prompt: String(i) } : { id: crypto.randomUUID(), prompt: String(i) },
+    })));
+    for (const job of submissions) {
+      const polled = isChat ? await client.studio.getResearch(job.jobId) : await client.studio.getBacktest(job.id);
+      assert.equal(polled.status, "done");
+    }
+    assert.equal(issued, 1);
+    assert.equal(peak, 2, "the remaining starts can run concurrently after the cookie arrives");
+  }
+});
+
+test("an aborted guest waiter and a failed initial request release subsequent starts", async () => {
+  let release, calls = 0;
+  const paused = new Promise(resolve => { release = resolve; });
+  const client = new DefianceClient({ fetch: async () => {
+    if (++calls === 1) {
+      await paused;
+      throw new Error("test connection lost");
+    }
+    return json({ status: "queued" });
+  }});
+  const start = signal => client.studio.backtest({ id, prompt: "Replay" }, signal);
+  const first = start();
+  const controller = new AbortController();
+  const cancelled = start(controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  assert.equal(calls, 1);
+  const next = start();
+  release();
+  await assert.rejects(first, /connection lost/);
+  assert.equal((await next).status, "queued");
+  assert.equal(calls, 2);
+});
+
+test("position close fractions must preserve the requested proportion before reaching preview", async () => {
+  const submitted = [];
+  const client = new DefianceClient({ fetch: async (_url, init) => {
+    submitted.push(JSON.parse(init.body).closeFraction);
+    return json({ confirmation: {} });
+  }});
+  const body = { action: "close_position", venue: "lighter", instrument: "BTC", side: "long", notionalUsd: 25 };
+  const preview = closeFraction => client.studio.request("POST", "/api/dee/strategies/", { body: { ...body, closeFraction } });
+  for (const fraction of [0.01, 1.01, NaN, Infinity, null, "0.5"]) {
+    await assert.rejects(preview(fraction), RangeError);
+  }
+  for (const fraction of [undefined, 0.1, 0.5, 1]) await preview(fraction);
+  assert.deepEqual(submitted, [undefined, 0.1, 0.5, 1]);
 });
 
 test("Studio chat supports both immediate SSE and buffered JSON with an opaque polling ID", async () => {
