@@ -100,7 +100,7 @@ Each credential (`wallet_session`, `privy_access_token`, `privy_identity`) is at
 
 ## Sign Core EIP-712 payloads
 
-Venue trades, closes, and margin changes require an EIP-712 signature from the trading wallet. Sign the exact `typedData` returned by the API using `sign_typed_data` (which normalizes string integer fields for `eth-account`):
+Venue trades, closes, and margin changes require an EIP-712 signature from the trading wallet. Quotes and closes return `typedData` ready for `sign_typed_data` (which normalizes string integer fields for `eth-account`); margin previews return `betId`, the margin fields, and `digest`, so rebuild `Margin` with `build_house_margin_typed_data` (`id = preview["betId"]`) and verify its digest before signing:
 
 ```python
 from defiance_sdk import parse_usdc_units, sign_typed_data

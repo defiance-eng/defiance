@@ -456,30 +456,42 @@ class WalletSessionManager:
         self._sign_message = sign_message
         self._renew_skew_seconds = renew_skew_seconds
         self._session: WalletSession | None = None
-        self._lock = threading.Lock()
+        self._epoch = 0
+        self._state_lock = threading.Lock()
+        self._auth_lock = threading.Lock()
 
     @property
     def session(self) -> WalletSession | None:
-        return self._session
+        with self._state_lock:
+            return self._session
 
     def get_token(self) -> str:
         now = time.time()
-        session = self._session
+        with self._state_lock:
+            session = self._session
         if session is not None and session.expires - self._renew_skew_seconds > now:
             return session.token
-        with self._lock:
+        with self._auth_lock:
             now = time.time()
-            if self._session is None or self._session.expires - self._renew_skew_seconds <= now:
-                self._session = authenticate_with_wallet(
-                    self._client, self._address, self._sign_message
-                )
-            return self._session.token
+            with self._state_lock:
+                session = self._session
+                epoch = self._epoch
+            if session is not None and session.expires - self._renew_skew_seconds > now:
+                return session.token
+            new_session = authenticate_with_wallet(
+                self._client, self._address, self._sign_message
+            )
+            with self._state_lock:
+                if self._epoch == epoch:
+                    self._session = new_session
+            return new_session.token
 
     def __call__(self) -> str:
         return self.get_token()
 
     def clear(self) -> None:
-        with self._lock:
+        with self._state_lock:
+            self._epoch += 1
             self._session = None
 
 
@@ -499,6 +511,7 @@ class AsyncWalletSessionManager:
         self._sign_message = sign_message
         self._renew_skew_seconds = renew_skew_seconds
         self._session: WalletSession | None = None
+        self._epoch = 0
         self._lock = asyncio.Lock()
 
     @property
@@ -512,14 +525,19 @@ class AsyncWalletSessionManager:
             return session.token
         async with self._lock:
             now = time.time()
-            if self._session is None or self._session.expires - self._renew_skew_seconds <= now:
-                self._session = await async_authenticate_with_wallet(
-                    self._client, self._address, self._sign_message
-                )
-            return self._session.token
+            if self._session is not None and self._session.expires - self._renew_skew_seconds > now:
+                return self._session.token
+            epoch = self._epoch
+            new_session = await async_authenticate_with_wallet(
+                self._client, self._address, self._sign_message
+            )
+            if self._epoch == epoch:
+                self._session = new_session
+            return new_session.token
 
     async def __call__(self) -> str:
         return await self.get_token()
 
     def clear(self) -> None:
+        self._epoch += 1
         self._session = None

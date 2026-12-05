@@ -1,6 +1,7 @@
 """Sync and async HTTP/SSE clients for Defiance Core and Defiance AI Studio."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -8,7 +9,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import inspect
 import json
+import math
 import re
+import threading
 import time
 from typing import Any, Literal
 from urllib.parse import quote, urlencode, urlsplit
@@ -29,6 +32,34 @@ AsyncTokenSource = str | Callable[[], str | None | Awaitable[str | None]]
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _PATH_PARAM_RE = re.compile(r"\{([^}]+)\}")
 _DOMAIN_ATTR_RE = re.compile(r";\s*domain\s*=", re.IGNORECASE)
+_STUDIO_GUEST_COOKIE_LANES: dict[str, str] = {
+    "/api/dee/backtest/": "dee_replay_guest",
+    "/api/dee/studio-chat/": "dee_quant_guest",
+    "/api/dee/optimize/": "dee_optimize_guest",
+    "/api/dee/custom-models/generate/": "dee_model_guest",
+}
+
+
+def _validate_request_body(surface: Surface, method: str, path: str, body: Any) -> None:
+    if (
+        surface == "studio"
+        and method.upper() == "POST"
+        and path == "/api/dee/strategies/"
+        and isinstance(body, Mapping)
+        and body.get("action") == "close_position"
+        and "closeFraction" in body
+    ):
+        frac = body["closeFraction"]
+        if (
+            isinstance(frac, bool)
+            or not isinstance(frac, (int, float))
+            or not math.isfinite(frac)
+            or frac < 0.1
+            or frac > 1.0
+        ):
+            raise ValueError(
+                "closeFraction must be a finite number between 0.1 and 1 (omit for a full close)"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +162,7 @@ class _HostOnlyCookieStore:
 
     def __init__(self) -> None:
         self._cookies: dict[tuple[str, str, str], _StoredCookie] = {}
+        self._lock = threading.Lock()
 
     def ingest(self, url: str, set_cookie_headers: Sequence[str]) -> None:
         parsed = urlsplit(url)
@@ -138,62 +170,63 @@ class _HostOnlyCookieStore:
         req_path = parsed.path or "/"
         now = time.time()
 
-        for header in set_cookie_headers:
-            # Drop Domain-scoped cookies to isolate separate services & caller-configured origins.
-            if _DOMAIN_ATTR_RE.search(header):
-                continue
-            parts = [p.strip() for p in header.split(";")]
-            if not parts or "=" not in parts[0]:
-                continue
-            name, value = parts[0].split("=", 1)
-            name = name.strip()
-            if not name:
-                continue
-            cookie_path = _default_cookie_path(req_path)
-            secure = False
-            expires_at: float | None = None
-            delete = False
-            for attr in parts[1:]:
-                if not attr:
+        with self._lock:
+            for header in set_cookie_headers:
+                # Drop Domain-scoped cookies to isolate separate services & caller-configured origins.
+                if _DOMAIN_ATTR_RE.search(header):
                     continue
-                if "=" in attr:
-                    ak, av = attr.split("=", 1)
-                    ak_l = ak.strip().lower()
-                    av = av.strip()
-                    if ak_l == "path" and av.startswith("/"):
-                        cookie_path = av
-                    elif ak_l == "max-age":
-                        try:
-                            max_age = int(av)
-                        except ValueError:
-                            continue
-                        if max_age <= 0:
-                            delete = True
-                        else:
-                            expires_at = now + max_age
-                    elif ak_l == "expires" and expires_at is None:
-                        try:
-                            dt = parsedate_to_datetime(av)
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=timezone.utc)
-                            ts = dt.timestamp()
-                            if ts <= now:
+                parts = [p.strip() for p in header.split(";")]
+                if not parts or "=" not in parts[0]:
+                    continue
+                name, value = parts[0].split("=", 1)
+                name = name.strip()
+                if not name:
+                    continue
+                cookie_path = _default_cookie_path(req_path)
+                secure = False
+                expires_at: float | None = None
+                delete = False
+                for attr in parts[1:]:
+                    if not attr:
+                        continue
+                    if "=" in attr:
+                        ak, av = attr.split("=", 1)
+                        ak_l = ak.strip().lower()
+                        av = av.strip()
+                        if ak_l == "path" and av.startswith("/"):
+                            cookie_path = av
+                        elif ak_l == "max-age":
+                            try:
+                                max_age = int(av)
+                            except ValueError:
+                                continue
+                            if max_age <= 0:
                                 delete = True
                             else:
-                                expires_at = ts
-                        except (TypeError, ValueError):
-                            continue
-                else:
-                    if attr.lower() == "secure":
-                        secure = True
+                                expires_at = now + max_age
+                        elif ak_l == "expires" and expires_at is None:
+                            try:
+                                dt = parsedate_to_datetime(av)
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=timezone.utc)
+                                ts = dt.timestamp()
+                                if ts <= now:
+                                    delete = True
+                                else:
+                                    expires_at = ts
+                            except (TypeError, ValueError):
+                                continue
+                    else:
+                        if attr.lower() == "secure":
+                            secure = True
 
-            key = (host, cookie_path, name)
-            if delete:
-                self._cookies.pop(key, None)
-            else:
-                self._cookies[key] = _StoredCookie(
-                    value=value.strip(), secure=secure, expires_at=expires_at
-                )
+                key = (host, cookie_path, name)
+                if delete:
+                    self._cookies.pop(key, None)
+                else:
+                    self._cookies[key] = _StoredCookie(
+                        value=value.strip(), secure=secure, expires_at=expires_at
+                    )
 
     def header_for(self, url: str) -> str | None:
         parsed = urlsplit(url)
@@ -204,23 +237,49 @@ class _HostOnlyCookieStore:
 
         matched: list[tuple[int, str, str]] = []
         expired: list[tuple[str, str, str]] = []
-        for (c_host, c_path, c_name), cookie in self._cookies.items():
-            if cookie.expires_at is not None and cookie.expires_at <= now:
-                expired.append((c_host, c_path, c_name))
-                continue
-            if c_host != host:
-                continue
-            if cookie.secure and not is_https:
-                continue
-            if _cookie_path_matches(req_path, c_path):
-                matched.append((len(c_path), c_name, cookie.value))
+        with self._lock:
+            for (c_host, c_path, c_name), cookie in self._cookies.items():
+                if cookie.expires_at is not None and cookie.expires_at <= now:
+                    expired.append((c_host, c_path, c_name))
+                    continue
+                if c_host != host:
+                    continue
+                if cookie.secure and not is_https:
+                    continue
+                if _cookie_path_matches(req_path, c_path):
+                    matched.append((len(c_path), c_name, cookie.value))
 
-        for key in expired:
-            self._cookies.pop(key, None)
+            for key in expired:
+                self._cookies.pop(key, None)
         if not matched:
             return None
         matched.sort(key=lambda item: -item[0])
         return "; ".join(f"{name}={val}" for _, name, val in matched)
+
+    def has_cookie(self, url: str, name: str) -> bool:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        req_path = parsed.path or "/"
+        is_https = parsed.scheme == "https"
+        now = time.time()
+
+        expired: list[tuple[str, str, str]] = []
+        found = False
+        with self._lock:
+            for (c_host, c_path, c_name), cookie in self._cookies.items():
+                if cookie.expires_at is not None and cookie.expires_at <= now:
+                    expired.append((c_host, c_path, c_name))
+                    continue
+                if c_name != name or c_host != host:
+                    continue
+                if cookie.secure and not is_https:
+                    continue
+                if _cookie_path_matches(req_path, c_path):
+                    found = True
+                    break
+            for key in expired:
+                self._cookies.pop(key, None)
+        return found
 
 
 def _lookup_operation(surface: Surface, method: str, path: str) -> dict[str, Any]:
@@ -514,10 +573,20 @@ class DefianceClient:
             timeout=timeout,
             transport=transport,
         )
+        self._guest_lane_locks_guard = threading.Lock()
+        self._guest_lane_locks: dict[str, threading.Lock] = {}
         self.core = EndpointClient(self, "core")
         self.studio = StudioClient(self, "studio")
         self.markets = _MarketsHelper(self.core)
         self.auth = _AuthHelper(self.core)
+
+    def _guest_lane_lock(self, path: str) -> threading.Lock:
+        with self._guest_lane_locks_guard:
+            lock = self._guest_lane_locks.get(path)
+            if lock is None:
+                lock = threading.Lock()
+                self._guest_lane_locks[path] = lock
+            return lock
 
     def close(self) -> None:
         self._http.close()
@@ -536,27 +605,29 @@ class DefianceClient:
             return source()
         return source
 
-    def _prepare_request(
+    def _build_request(
         self,
-        surface: Surface,
         method: str,
-        path: str,
+        url: str,
         *,
-        path_params: Mapping[str, str | int] | None,
-        query: Mapping[str, Any] | None,
-        body: Any,
+        op: Mapping[str, Any],
+        token: str | None,
+        content: bytes | None,
         accept: str | None,
-    ) -> tuple[httpx.Request, str]:
-        op = _lookup_operation(surface, method, path)
-        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
-        token = self._resolve_token(op["credential"])
-        content = None if body is None else json.dumps(body).encode("utf-8")
+        timeout: float | httpx.Timeout | None,
+    ) -> httpx.Request:
         headers = self._cfg.build_headers(
             url, operation=op, token=token, accept=accept, has_body=content is not None
         )
         self._http.cookies.clear()
         request = self._http.build_request(method.upper(), url, headers=headers, content=content)
-        return request, url
+        if timeout is not None:
+            request.extensions["timeout"] = (
+                timeout.as_dict()
+                if isinstance(timeout, httpx.Timeout)
+                else httpx.Timeout(timeout).as_dict()
+            )
+        return request
 
     def _send(
         self,
@@ -570,22 +641,44 @@ class DefianceClient:
         accept: str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> httpx.Response:
-        request, url = self._prepare_request(
-            surface,
-            method,
-            path,
-            path_params=path_params,
-            query=query,
-            body=body,
-            accept=accept,
+        op = _lookup_operation(surface, method, path)
+        _validate_request_body(surface, method, path, body)
+        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
+        token = self._resolve_token(op["credential"])
+        content = None if body is None else json.dumps(body).encode("utf-8")
+
+        guest_cookie = (
+            _STUDIO_GUEST_COOKIE_LANES.get(path) if surface == "studio" and not token else None
         )
-        if timeout is not None:
-            request.extensions["timeout"] = (
-                timeout.as_dict() if isinstance(timeout, httpx.Timeout) else httpx.Timeout(timeout).as_dict()
+        response: httpx.Response | None = None
+        if guest_cookie is not None and not self._cfg.cookies.has_cookie(url, guest_cookie):
+            with self._guest_lane_lock(path):
+                if not self._cfg.cookies.has_cookie(url, guest_cookie):
+                    request = self._build_request(
+                        method,
+                        url,
+                        op=op,
+                        token=token,
+                        content=content,
+                        accept=accept,
+                        timeout=timeout,
+                    )
+                    response = self._http.send(request)
+                    self._http.cookies.clear()
+                    self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+        if response is None:
+            request = self._build_request(
+                method,
+                url,
+                op=op,
+                token=token,
+                content=content,
+                accept=accept,
+                timeout=timeout,
             )
-        response = self._http.send(request)
-        self._http.cookies.clear()
-        self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            response = self._http.send(request)
+            self._http.cookies.clear()
+            self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
         _raise_for_status(response)
         return response
 
@@ -602,35 +695,56 @@ class DefianceClient:
         accept: str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> Iterator[httpx.Response]:
-        request, url = self._prepare_request(
-            surface,
-            method,
-            path,
-            path_params=path_params,
-            query=query,
-            body=body,
-            accept=accept,
-        )
+        op = _lookup_operation(surface, method, path)
+        _validate_request_body(surface, method, path, body)
+        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
+        token = self._resolve_token(op["credential"])
+        content = None if body is None else json.dumps(body).encode("utf-8")
         stream_timeout = (
             timeout
             if timeout is not None
             else httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
         )
-        request.extensions["timeout"] = (
-            stream_timeout.as_dict()
-            if isinstance(stream_timeout, httpx.Timeout)
-            else httpx.Timeout(stream_timeout).as_dict()
+        guest_cookie = (
+            _STUDIO_GUEST_COOKIE_LANES.get(path) if surface == "studio" and not token else None
         )
-        response = self._http.send(request, stream=True)
+        response: httpx.Response | None = None
         try:
-            self._http.cookies.clear()
-            self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            if guest_cookie is not None and not self._cfg.cookies.has_cookie(url, guest_cookie):
+                with self._guest_lane_lock(path):
+                    if not self._cfg.cookies.has_cookie(url, guest_cookie):
+                        request = self._build_request(
+                            method,
+                            url,
+                            op=op,
+                            token=token,
+                            content=content,
+                            accept=accept,
+                            timeout=stream_timeout,
+                        )
+                        response = self._http.send(request, stream=True)
+                        self._http.cookies.clear()
+                        self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            if response is None:
+                request = self._build_request(
+                    method,
+                    url,
+                    op=op,
+                    token=token,
+                    content=content,
+                    accept=accept,
+                    timeout=stream_timeout,
+                )
+                response = self._http.send(request, stream=True)
+                self._http.cookies.clear()
+                self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
             if not (200 <= response.status_code < 300):
                 raw_body = response.read()
                 _raise_for_status(response, raw_body=raw_body)
             yield response
         finally:
-            response.close()
+            if response is not None:
+                response.close()
 
     def stream_account(
         self,
@@ -848,10 +962,18 @@ class AsyncDefianceClient:
             timeout=timeout,
             transport=transport,
         )
+        self._guest_lane_locks: dict[str, asyncio.Lock] = {}
         self.core = AsyncEndpointClient(self, "core")
         self.studio = AsyncStudioClient(self, "studio")
         self.markets = _AsyncMarketsHelper(self.core)
         self.auth = _AsyncAuthHelper(self.core)
+
+    def _guest_lane_lock(self, path: str) -> asyncio.Lock:
+        lock = self._guest_lane_locks.get(path)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._guest_lane_locks[path] = lock
+        return lock
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -873,27 +995,29 @@ class AsyncDefianceClient:
             return result
         return source
 
-    async def _prepare_request(
+    def _build_request(
         self,
-        surface: Surface,
         method: str,
-        path: str,
+        url: str,
         *,
-        path_params: Mapping[str, str | int] | None,
-        query: Mapping[str, Any] | None,
-        body: Any,
+        op: Mapping[str, Any],
+        token: str | None,
+        content: bytes | None,
         accept: str | None,
-    ) -> tuple[httpx.Request, str]:
-        op = _lookup_operation(surface, method, path)
-        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
-        token = await self._resolve_token(op["credential"])
-        content = None if body is None else json.dumps(body).encode("utf-8")
+        timeout: float | httpx.Timeout | None,
+    ) -> httpx.Request:
         headers = self._cfg.build_headers(
             url, operation=op, token=token, accept=accept, has_body=content is not None
         )
         self._http.cookies.clear()
         request = self._http.build_request(method.upper(), url, headers=headers, content=content)
-        return request, url
+        if timeout is not None:
+            request.extensions["timeout"] = (
+                timeout.as_dict()
+                if isinstance(timeout, httpx.Timeout)
+                else httpx.Timeout(timeout).as_dict()
+            )
+        return request
 
     async def _send(
         self,
@@ -907,24 +1031,44 @@ class AsyncDefianceClient:
         accept: str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> httpx.Response:
-        request, url = await self._prepare_request(
-            surface,
-            method,
-            path,
-            path_params=path_params,
-            query=query,
-            body=body,
-            accept=accept,
+        op = _lookup_operation(surface, method, path)
+        _validate_request_body(surface, method, path, body)
+        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
+        token = await self._resolve_token(op["credential"])
+        content = None if body is None else json.dumps(body).encode("utf-8")
+
+        guest_cookie = (
+            _STUDIO_GUEST_COOKIE_LANES.get(path) if surface == "studio" and not token else None
         )
-        if timeout is not None:
-            request.extensions["timeout"] = (
-                timeout.as_dict()
-                if isinstance(timeout, httpx.Timeout)
-                else httpx.Timeout(timeout).as_dict()
+        response: httpx.Response | None = None
+        if guest_cookie is not None and not self._cfg.cookies.has_cookie(url, guest_cookie):
+            async with self._guest_lane_lock(path):
+                if not self._cfg.cookies.has_cookie(url, guest_cookie):
+                    request = self._build_request(
+                        method,
+                        url,
+                        op=op,
+                        token=token,
+                        content=content,
+                        accept=accept,
+                        timeout=timeout,
+                    )
+                    response = await self._http.send(request)
+                    self._http.cookies.clear()
+                    self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+        if response is None:
+            request = self._build_request(
+                method,
+                url,
+                op=op,
+                token=token,
+                content=content,
+                accept=accept,
+                timeout=timeout,
             )
-        response = await self._http.send(request)
-        self._http.cookies.clear()
-        self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            response = await self._http.send(request)
+            self._http.cookies.clear()
+            self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
         _raise_for_status(response)
         return response
 
@@ -941,35 +1085,56 @@ class AsyncDefianceClient:
         accept: str | None = None,
         timeout: float | httpx.Timeout | None = None,
     ) -> AsyncIterator[httpx.Response]:
-        request, url = await self._prepare_request(
-            surface,
-            method,
-            path,
-            path_params=path_params,
-            query=query,
-            body=body,
-            accept=accept,
-        )
+        op = _lookup_operation(surface, method, path)
+        _validate_request_body(surface, method, path, body)
+        url = _request_url(self._cfg.bases[surface], path, path_params=path_params, query=query)
+        token = await self._resolve_token(op["credential"])
+        content = None if body is None else json.dumps(body).encode("utf-8")
         stream_timeout = (
             timeout
             if timeout is not None
             else httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
         )
-        request.extensions["timeout"] = (
-            stream_timeout.as_dict()
-            if isinstance(stream_timeout, httpx.Timeout)
-            else httpx.Timeout(stream_timeout).as_dict()
+        guest_cookie = (
+            _STUDIO_GUEST_COOKIE_LANES.get(path) if surface == "studio" and not token else None
         )
-        response = await self._http.send(request, stream=True)
+        response: httpx.Response | None = None
         try:
-            self._http.cookies.clear()
-            self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            if guest_cookie is not None and not self._cfg.cookies.has_cookie(url, guest_cookie):
+                async with self._guest_lane_lock(path):
+                    if not self._cfg.cookies.has_cookie(url, guest_cookie):
+                        request = self._build_request(
+                            method,
+                            url,
+                            op=op,
+                            token=token,
+                            content=content,
+                            accept=accept,
+                            timeout=stream_timeout,
+                        )
+                        response = await self._http.send(request, stream=True)
+                        self._http.cookies.clear()
+                        self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
+            if response is None:
+                request = self._build_request(
+                    method,
+                    url,
+                    op=op,
+                    token=token,
+                    content=content,
+                    accept=accept,
+                    timeout=stream_timeout,
+                )
+                response = await self._http.send(request, stream=True)
+                self._http.cookies.clear()
+                self._cfg.cookies.ingest(url, response.headers.get_list("set-cookie"))
             if not (200 <= response.status_code < 300):
                 raw_body = await response.aread()
                 _raise_for_status(response, raw_body=raw_body)
             yield response
         finally:
-            await response.aclose()
+            if response is not None:
+                await response.aclose()
 
     async def stream_account(
         self,

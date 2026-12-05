@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import json
+import threading
 import time
 from typing import Any
 
@@ -238,19 +240,41 @@ def test_redirects_errors_html_reports_and_204_logout() -> None:
         assert "redirects are disabled" in str(redir_err.value)
 
 
-def test_sse_split_crlf_eof_and_studio_chat_discrimination() -> None:
+def test_sse_split_crlf_bom_clean_eof_and_studio_chat_discrimination() -> None:
+    # Split CRLF with a trailing blank CR terminates event 1; an incomplete/unterminated
+    # partial JSON frame at EOF must be discarded per WHATWG SSE §9.2.6.
     chunks = [
-        b": heartbeat\r",
+        b"\xef\xbb",
+        b"\xbf: heartbeat\r",
         b"\nevent: snapshot\r",
         b'\ndata: {"type":"snapshot","data":{"blockNumber":123}}\r\n\r',
-        b'\ndata: {"tail":true}',
+        b'\ndata: {"truncated":',
     ]
     events = list(iter_sse_bytes(chunks))
-    assert len(events) == 2
+    assert len(events) == 1
     assert events[0].event == "snapshot"
     assert events[0].json() == {"type": "snapshot", "data": {"blockNumber": 123}}
-    assert events[1].event == "message"
-    assert events[1].json() == {"tail": True}
+
+    # Leading UTF-8 BOM right before `event:` must not corrupt the first event name.
+    bom_events = list(
+        iter_sse_bytes(
+            [
+                b"\xef",
+                b"\xbb\xbf",
+                b'event: delta\ndata: {"ok":true}\n\n',
+                b'event: partial\ndata: {"incomplete":1}\n',
+            ]
+        )
+    )
+    assert len(bom_events) == 1
+    assert bom_events[0].event == "delta"
+    assert bom_events[0].json() == {"ok": True}
+
+    # Trailing CR completing a blank line at EOF dispatches that completed event.
+    cr_eof_events = list(iter_sse_bytes([b'event: done\r\ndata: {"ok":true}\r\n\r']))
+    assert len(cr_eof_events) == 1
+    assert cr_eof_events[0].event == "done"
+    assert cr_eof_events[0].json() == {"ok": True}
 
     call_num = 0
 
@@ -600,3 +624,358 @@ def test_flow_builder_and_catalog_completeness() -> None:
         "edges": [{"id": "e1", "from": "n1", "to": "n1"}],
     }
     assert any("self-loop" in err for err in validate_flow_graph(bad_graph))
+
+    # Mutating caller input or one built graph must never leak into other builds
+    order_params: dict[str, Any] = {"side": "buy", "sizeUsd": 10}
+    builder = (
+        FlowBuilder("iso-test", "Isolation Test")
+        .market("eth")
+        .node("n1", "data-eth-candles", {"interval": "1d"})
+        .node("n2", "act-buy", order_params)
+        .connect("n1", "n2")
+    )
+    order_params["sizeUsd"] = 999
+    g1 = builder.build()
+    g2 = builder.build()
+    assert g1["nodes"][1]["params"]["sizeUsd"] == 10
+    assert g2["nodes"][1]["params"]["sizeUsd"] == 10
+
+    g2["nodes"][1]["params"]["sizeUsd"] = 200
+    g2["edges"][0]["label"] = "mutated"
+    g3 = builder.build()
+    assert g1["nodes"][1]["params"]["sizeUsd"] == 10
+    assert g3["nodes"][1]["params"]["sizeUsd"] == 10
+    assert "label" not in g1["edges"][0]
+    assert "label" not in g3["edges"][0]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_guest_studio_submissions_share_identity() -> None:
+    guest_seq = 0
+    job_owners: dict[str, str] = {}
+    post_cookies: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal guest_seq
+        cookie_hdr = request.headers.get("cookie")
+        if request.url.path == "/api/dee/studio-chat/" and request.method == "POST":
+            post_cookies.append(cookie_hdr)
+            await asyncio.sleep(0.02)
+            headers: list[tuple[str, str]] = []
+            if cookie_hdr and "dee_quant_guest=" in cookie_hdr:
+                owner = cookie_hdr.split("dee_quant_guest=", 1)[1].split(";", 1)[0]
+            else:
+                guest_seq += 1
+                owner = f"guest-{guest_seq}"
+                headers.append(
+                    (
+                        "set-cookie",
+                        f"dee_quant_guest={owner}; Path=/api/dee/studio-chat; HttpOnly; Secure",
+                    )
+                )
+            job_id = f"job-{len(job_owners) + 1}"
+            job_owners[job_id] = owner
+            return httpx.Response(
+                200,
+                json={"jobId": job_id, "status": "running"},
+                headers=headers,
+            )
+
+        if request.url.path == "/api/dee/studio-chat/" and request.method == "GET":
+            job_id = request.url.params.get("jobId", "")
+            owner = (
+                cookie_hdr.split("dee_quant_guest=", 1)[1].split(";", 1)[0]
+                if cookie_hdr and "dee_quant_guest=" in cookie_hdr
+                else None
+            )
+            if job_owners.get(job_id) != owner:
+                return httpx.Response(404, json={"error": "not_found"})
+            return httpx.Response(200, json={"jobId": job_id, "status": "done"})
+
+        if request.url.path == "/api/dee/flow-markets/":
+            return httpx.Response(
+                200,
+                json=[],
+                headers=[("set-cookie", "theme=dark; Path=/; Secure")],
+            )
+
+        return httpx.Response(200, json={})
+
+    async with AsyncDefianceClient(transport=httpx.MockTransport(handler)) as client:
+        # An unrelated host-only root cookie must not bypass the per-lane guest handshake.
+        await client.studio.flow_markets()
+        r1, r2 = await asyncio.gather(
+            client.studio.request("POST", "/api/dee/studio-chat/", body={"prompt": "A"}),
+            client.studio.request("POST", "/api/dee/studio-chat/", body={"prompt": "B"}),
+        )
+        p1, p2 = await asyncio.gather(
+            client.studio.get_research(r1["jobId"]),
+            client.studio.get_research(r2["jobId"]),
+        )
+        assert p1["status"] == "done"
+        assert p2["status"] == "done"
+
+    assert guest_seq == 1
+    assert post_cookies == ["theme=dark", "dee_quant_guest=guest-1; theme=dark"]
+
+    # Also verify concurrent stream_studio_chat() calls serialize only the initial guest handshake
+    stream_guest_seq = 0
+    stream_cookies: list[str | None] = []
+
+    async def stream_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal stream_guest_seq
+        cookie_hdr = request.headers.get("cookie")
+        stream_cookies.append(cookie_hdr)
+        await asyncio.sleep(0.02)
+        headers: list[tuple[str, str]] = [("content-type", "text/event-stream")]
+        if not (cookie_hdr and "dee_quant_guest=" in cookie_hdr):
+            stream_guest_seq += 1
+            headers.append(
+                (
+                    "set-cookie",
+                    f"dee_quant_guest=sg-{stream_guest_seq}; Path=/api/dee/studio-chat; HttpOnly; Secure",
+                )
+            )
+        return httpx.Response(
+            200,
+            content=b'event: done\ndata: {"ok":true}\n\n',
+            headers=headers,
+        )
+
+    async def collect_chat(c: AsyncDefianceClient, prompt: str) -> list[str]:
+        return [
+            ch.event.event
+            async for ch in c.stream_studio_chat({"prompt": prompt})
+            if ch.kind == "sse" and ch.event is not None
+        ]
+
+    async with AsyncDefianceClient(transport=httpx.MockTransport(stream_handler)) as sclient:
+        e1, e2 = await asyncio.gather(collect_chat(sclient, "one"), collect_chat(sclient, "two"))
+        assert e1 == ["done"]
+        assert e2 == ["done"]
+    assert stream_guest_seq == 1
+    assert stream_cookies == [None, "dee_quant_guest=sg-1"]
+
+
+def test_threaded_first_guest_backtest_shares_identity() -> None:
+    lock = threading.Lock()
+    guest_seq = 0
+    job_owners: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal guest_seq
+        cookie_hdr = request.headers.get("cookie")
+        body = json.loads(request.content.decode("utf-8"))
+        if "prompt" in body:
+            time.sleep(0.02)
+            headers: list[tuple[str, str]] = []
+            with lock:
+                if cookie_hdr and "dee_replay_guest=" in cookie_hdr:
+                    owner = cookie_hdr.split("dee_replay_guest=", 1)[1].split(";", 1)[0]
+                else:
+                    guest_seq += 1
+                    owner = f"guest-{guest_seq}"
+                    headers.append(
+                        (
+                            "set-cookie",
+                            f"dee_replay_guest={owner}; Path=/api/dee/backtest; HttpOnly; Secure",
+                        )
+                    )
+                job_owners[body["id"]] = owner
+            return httpx.Response(202, json={"id": body["id"], "status": "queued"}, headers=headers)
+
+        owner = (
+            cookie_hdr.split("dee_replay_guest=", 1)[1].split(";", 1)[0]
+            if cookie_hdr and "dee_replay_guest=" in cookie_hdr
+            else None
+        )
+        if job_owners.get(body["id"]) != owner:
+            return httpx.Response(404, json={"error": "not_found"})
+        return httpx.Response(200, json={"id": body["id"], "status": "done"})
+
+    id1 = "11111111-1111-4111-8111-111111111111"
+    id2 = "22222222-2222-4222-8222-222222222222"
+    with DefianceClient(transport=httpx.MockTransport(handler)) as client:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(client.studio.backtest, {"id": id1, "prompt": "ETH"})
+            f2 = pool.submit(client.studio.backtest, {"id": id2, "prompt": "BTC"})
+            f1.result()
+            f2.result()
+        assert client.studio.get_backtest(id1)["status"] == "done"
+        assert client.studio.get_backtest(id2)["status"] == "done"
+    assert guest_seq == 1
+
+
+@pytest.mark.asyncio
+async def test_async_and_sync_session_clear_during_inflight_verify() -> None:
+    now = int(time.time())
+    verify_entered = asyncio.Event()
+    release_first_verify = asyncio.Event()
+    verify_count = 0
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal verify_count
+        if request.url.path == "/v1/auth/challenge":
+            return httpx.Response(
+                200,
+                json={"message": "Sign in", "nonce": f"n-{verify_count + 1}", "expires": now + 300},
+            )
+        if request.url.path == "/v1/auth/verify":
+            verify_count += 1
+            n = verify_count
+            if n == 1:
+                verify_entered.set()
+                await release_first_verify.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "token": f"0xtoken-{n}",
+                    "address": TEST_ACCOUNT.address,
+                    "expires": now + 3600,
+                },
+            )
+        return httpx.Response(200, json={})
+
+    async with AsyncDefianceClient(transport=httpx.MockTransport(async_handler)) as auth_client:
+        mgr = AsyncWalletSessionManager(
+            auth_client,
+            TEST_ACCOUNT.address,
+            lambda msg: sign_wallet_challenge(TEST_ACCOUNT, msg),
+        )
+        first_task = asyncio.create_task(mgr.get_token())
+        await verify_entered.wait()
+        mgr.clear()
+        release_first_verify.set()
+        tok1 = await first_task
+        assert tok1 == "0xtoken-1"
+        assert mgr.session is None
+
+        tok2 = await mgr.get_token()
+        assert tok2 == "0xtoken-2"
+        assert mgr.session is not None and mgr.session.token == "0xtoken-2"
+        assert verify_count == 2
+
+    # Sync WalletSessionManager: clear() invoked mid-sign must not deadlock or repopulate cache
+    sync_verify_count = 0
+
+    def sync_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sync_verify_count
+        if request.url.path == "/v1/auth/challenge":
+            return httpx.Response(
+                200, json={"message": "Sign in", "nonce": "n", "expires": now + 300}
+            )
+        sync_verify_count += 1
+        return httpx.Response(
+            200,
+            json={
+                "token": f"0xsync-{sync_verify_count}",
+                "address": TEST_ACCOUNT.address,
+                "expires": now + 3600,
+            },
+        )
+
+    with DefianceClient(transport=httpx.MockTransport(sync_handler)) as sync_client:
+        cleared_once = False
+        sync_mgr: WalletSessionManager
+
+        def sign_and_clear_once(msg: str) -> str:
+            nonlocal cleared_once
+            if not cleared_once:
+                cleared_once = True
+                sync_mgr.clear()
+            return sign_wallet_challenge(TEST_ACCOUNT, msg)
+
+        sync_mgr = WalletSessionManager(sync_client, TEST_ACCOUNT.address, sign_and_clear_once)
+        assert sync_mgr.get_token() == "0xsync-1"
+        assert sync_mgr.session is None
+        assert sync_mgr.get_token() == "0xsync-2"
+        assert sync_mgr.session is not None and sync_mgr.session.token == "0xsync-2"
+        assert sync_verify_count == 2
+
+
+@pytest.mark.asyncio
+async def test_close_position_rejects_invalid_close_fraction_before_network() -> None:
+    calls = 0
+
+    def sync_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"ok": True})
+
+    async def async_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"ok": True})
+
+    bad_fractions: list[Any] = [0.01, 0, -0.5, 1.01, float("nan"), float("inf"), True, None, "0.5"]
+    with DefianceClient(wallet_session="0xtok", transport=httpx.MockTransport(sync_handler)) as client:
+        for bad in bad_fractions:
+            with pytest.raises(ValueError, match="closeFraction"):
+                client.studio.request(
+                    "POST",
+                    "/api/dee/strategies/",
+                    body={
+                        "action": "close_position",
+                        "venue": "hyperliquid",
+                        "instrument": "ETH",
+                        "side": "long",
+                        "notionalUsd": 100,
+                        "closeFraction": bad,
+                    },
+                )
+        assert calls == 0
+        # Omitted closeFraction (full close) and valid bounds [0.1, 1] pass through
+        client.studio.request(
+            "POST",
+            "/api/dee/strategies/",
+            body={
+                "action": "close_position",
+                "venue": "hyperliquid",
+                "instrument": "ETH",
+                "side": "long",
+                "notionalUsd": 100,
+            },
+        )
+        client.studio.request(
+            "POST",
+            "/api/dee/strategies/",
+            body={
+                "action": "close_position",
+                "venue": "hyperliquid",
+                "instrument": "ETH",
+                "side": "long",
+                "notionalUsd": 100,
+                "closeFraction": 0.1,
+            },
+        )
+        client.studio.request(
+            "POST",
+            "/api/dee/strategies/",
+            body={
+                "action": "close_position",
+                "venue": "hyperliquid",
+                "instrument": "ETH",
+                "side": "long",
+                "notionalUsd": 100,
+                "closeFraction": 1,
+            },
+        )
+        assert calls == 3
+
+    async with AsyncDefianceClient(
+        wallet_session="0xtok", transport=httpx.MockTransport(async_handler)
+    ) as aclient:
+        with pytest.raises(ValueError, match="closeFraction"):
+            await aclient.studio.request(
+                "POST",
+                "/api/dee/strategies/",
+                body={
+                    "action": "close_position",
+                    "venue": "hyperliquid",
+                    "instrument": "ETH",
+                    "side": "long",
+                    "notionalUsd": 100,
+                    "closeFraction": 0.05,
+                },
+            )
+        assert calls == 3

@@ -1,6 +1,7 @@
 """Defiance AI Studio FlowGraph catalog, builder, and validator."""
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -158,7 +159,7 @@ class FlowBuilder:
             "type": node_type,
             "x": x if x is not None else 24 + idx * 420,
             "y": y if y is not None else 108,
-            "params": dict(params),
+            "params": copy.deepcopy(dict(params)),
         }
         if title:
             entry["title"] = title
@@ -192,15 +193,15 @@ class FlowBuilder:
             "id": self._id,
             "name": self._name,
             "version": self._version,
-            "nodes": [dict(n) for n in self._nodes],
-            "edges": [dict(e) for e in self._edges],
+            "nodes": copy.deepcopy(self._nodes),
+            "edges": copy.deepcopy(self._edges),
         }
         if self._home_market is not None:
             graph["homeMarket"] = self._home_market
         if self._markets:
-            graph["markets"] = [dict(m) for m in self._markets]
+            graph["markets"] = copy.deepcopy(self._markets)
         if self._references:
-            graph["references"] = [dict(r) for r in self._references]
+            graph["references"] = copy.deepcopy(self._references)
         errors = validate_flow_graph(graph)
         if errors:
             raise ValueError(f"Invalid FlowGraph: {'; '.join(errors)}")

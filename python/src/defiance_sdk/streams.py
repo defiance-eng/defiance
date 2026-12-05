@@ -27,10 +27,11 @@ class StudioChatChunk:
 
 
 class SseDecoder:
-    """Chunk-safe RFC/WHATWG SSE decoder handling split CRLF sequences and EOF flush."""
+    """Chunk-safe WHATWG SSE §9.2.6 decoder handling UTF-8 BOM, split CRLF, and clean EOF."""
 
     def __init__(self) -> None:
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._seen_any_char = False
         self._buffer = ""
         self._pending_cr = False
         self._event_name = "message"
@@ -49,17 +50,22 @@ class SseDecoder:
             self._pending_cr = False
             self._buffer += "\n"
             events.extend(self._drain_lines())
-        if self._buffer:
-            self._process_line(self._buffer)
-            self._buffer = ""
-        flushed = self._flush_event()
-        if flushed is not None:
-            events.append(flushed)
+        # Per WHATWG SSE §9.2.6, discard any incomplete line or unterminated event at EOF.
+        self._buffer = ""
+        self._event_name = "message"
+        self._data_lines = []
+        self._retry = None
         return events
 
     def _consume(self, text: str) -> list[SseEvent]:
         if not text:
             return []
+        if not self._seen_any_char:
+            self._seen_any_char = True
+            if text.startswith("\ufeff"):
+                text = text[1:]
+                if not text:
+                    return []
         if self._pending_cr:
             self._pending_cr = False
             if text.startswith("\n"):
