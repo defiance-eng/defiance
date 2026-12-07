@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from typing import Any
+import uuid
 
 from eth_account import Account
 from eth_account.messages import _hash_eip191_message, encode_defunct, encode_typed_data
@@ -17,6 +18,7 @@ import pytest
 from defiance_sdk import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
     CUSTOM_MODEL_FORMULA_VARS,
+    DEE_VIEWS_MARKET,
     FLOW_CATALOG_NODES,
     HYPEREVM_CHAIN_ID,
     HYPEREVM_DEPLOYMENT,
@@ -34,6 +36,7 @@ from defiance_sdk import (
     build_house_quote_typed_data,
     build_nvda_close_typed_data,
     build_rolling_close_typed_data,
+    core_plan,
     defiance_house_domain,
     defiance_nvda_close_domain,
     defiance_rolling_close_domain,
@@ -1027,3 +1030,320 @@ async def test_studio_pm_registry_sync_and_async_are_public() -> None:
         ("https://defiance.so/api/dee/pm-registry/", None),
         ("https://defiance.so/api/dee/pm-registry/?category=macro&venue=polymarket&limit=20", None),
     ]
+
+
+def test_dee_core_plan_strips_extra_market_fields_without_mutating() -> None:
+    original: dict[str, Any] = {
+        "market": {
+            "kind": "compute",
+            "product": "equity-nvda",
+            "marketId": "nvda-fwd",
+            "name": "NVIDIA",
+            "maxLeverage": 5,
+            "extra": "drop-me",
+        },
+        "strategy": "often",
+        "cash": "50000000",
+        "size": {"min": "5000000", "max": "10000000"},
+        "side": "long",
+    }
+    stripped = core_plan(original)
+    assert stripped["market"] == {
+        "kind": "compute",
+        "product": "equity-nvda",
+        "marketId": "nvda-fwd",
+        "name": "NVIDIA",
+    }
+    assert original["market"]["maxLeverage"] == 5
+    assert original["market"]["extra"] == "drop-me"
+
+
+@pytest.mark.asyncio
+async def test_dee_markets_ordering_batching_cache_and_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str]] = []
+    products_all = [f"p-{i}" for i in range(18)]
+
+    def build_response(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, str(request.url)))
+        if path == "/v1/games/mindshare/attention":
+            return httpx.Response(
+                200,
+                json={
+                    "markets": [
+                        {"id": "skip-kind", "kind": "other", "buyable": True, "displayName": "Skip", "share": 99},
+                        {"id": "skip-buy", "kind": "attention-linear-daily-v1", "buyable": False, "displayName": "No", "share": 99},
+                        {"id": "m-nan", "kind": "attention-linear-daily-v1", "buyable": True, "a": "NaNTopic", "share": "not-a-num"},
+                        {"id": "m-bool", "kind": "attention-linear-daily-v1", "buyable": True, "topics": [{"name": "BoolTopic"}], "share": True},
+                        {"id": "m-mid", "kind": "attention-linear-daily-v1", "buyable": True, "displayName": "Mid", "share": 12.5},
+                        {"id": "m-top", "kind": "attention-linear-daily-v1", "buyable": True, "displayName": "Top", "share": 40},
+                    ]
+                },
+            )
+        if path == "/v1/markets":
+            cursor = request.url.params.get("cursor")
+            if cursor is None:
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [{"product": p} for p in products_all[:10]] + [{"product": "p-0"}],
+                        "nextCursor": "page-2",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"items": [{"product": p} for p in products_all[10:]], "nextCursor": None},
+            )
+        if path == "/v1/indices":
+            requested = request.url.params["products"].split(",")
+            items = []
+            for p in requested:
+                if p == "p-1":
+                    items.append({"product": p, "id": f"id-{p}", "name": "Disabled", "tradingEnabled": False, "status": "ready"})
+                elif p in ("p-0", "p-17"):
+                    items.append({"product": p, "id": f"id-{p}", "name": f"Name {p}", "tradingEnabled": True, "status": "ready", "maxLeverage": 5})
+                else:
+                    items.append({"product": p, "id": f"id-{p}", "name": f"Name {p}", "tradingEnabled": True, "status": "paused"})
+            return httpx.Response(200, json={"items": items})
+        raise AssertionError(f"unexpected path {path}")
+
+    now = [100.0]
+    monkeypatch.setattr("defiance_sdk.dee.time.monotonic", lambda: now[0])
+
+    with DefianceClient(transport=httpx.MockTransport(build_response)) as client:
+        first = client.dee.markets()
+        # Site order: top 2 mindshare, New posts, first compute, rest mindshare, rest compute
+        assert [m["marketId"] for m in first] == ["m-top", "m-mid", "new", "id-p-0", "m-nan", "m-bool", "id-p-17"]
+        assert first[2] == DEE_VIEWS_MARKET
+        assert first[3]["maxLeverage"] == 5
+        assert len([u for _, u in calls if "/v1/indices" in u]) == 2  # 16 + 2 batching
+
+        # Cache hit within 60s and caller mutation cannot poison cache
+        first[0]["name"] = "MUTATED"
+        count_before = len(calls)
+        second = client.dee.markets()
+        assert len(calls) == count_before
+        assert second[0]["name"] == "Top"
+
+        # Explicit refresh reloads even inside TTL
+        client.dee.markets(refresh=True)
+        assert len(calls) > count_before
+
+        # Expiry after 60s reloads automatically
+        count_after_refresh = len(calls)
+        now[0] += 61.0
+        client.dee.markets()
+        assert len(calls) > count_after_refresh
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        return build_response(request)
+
+    async with AsyncDefianceClient(transport=httpx.MockTransport(async_handler)) as aclient:
+        amarkets = await aclient.dee.markets()
+        assert [m["marketId"] for m in amarkets] == ["m-top", "m-mid", "new", "id-p-0", "m-nan", "m-bool", "id-p-17"]
+
+
+def test_dee_markets_caps_pages_at_5_and_results_at_40() -> None:
+    market_pages = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal market_pages
+        if request.url.path == "/v1/games/mindshare/attention":
+            return httpx.Response(
+                200,
+                json={
+                    "markets": [
+                        {"id": f"m-{i}", "kind": "attention-linear-daily-v1", "buyable": True, "displayName": f"M{i}", "share": 100 - i}
+                        for i in range(50)
+                    ]
+                },
+            )
+        if request.url.path == "/v1/markets":
+            market_pages += 1
+            return httpx.Response(200, json={"items": [], "nextCursor": f"forever-{market_pages}"})
+        raise AssertionError(f"unexpected {request.url}")
+
+    with DefianceClient(transport=httpx.MockTransport(handler)) as client:
+        out = client.dee.markets()
+        assert market_pages == 5
+        assert len(out) == 40
+
+
+@pytest.mark.asyncio
+async def test_dee_state_runs_chat_replay_and_command_sync_and_async() -> None:
+    recorded: list[tuple[str, str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        recorded.append((request.method, str(request.url), body))
+        p = request.url.path
+        if p == "/v1/dee":
+            return httpx.Response(200, json={"enabled": True, "cash": "12345678"})
+        if p == "/v1/dee/runs":
+            return httpx.Response(200, json={"runs": [{"id": "r1"}]})
+        if p == "/v1/dee/runs/r1/trades":
+            return httpx.Response(200, json={"trades": []})
+        if p == "/v1/dee/runs/r1/events":
+            return httpx.Response(200, json={"events": [{"seq": 1}]})
+        if p == "/v1/games/mindshare/attention":
+            return httpx.Response(200, json={"markets": []})
+        if p == "/v1/markets":
+            return httpx.Response(200, json={"items": [], "nextCursor": None})
+        if p == "/api/dee/chat/":
+            return httpx.Response(200, json={"reply": "Hello", "control": "pause"})
+        if p == "/v1/dee/replay":
+            return httpx.Response(200, json={"rounds": 4})
+        if p == "/v1/dee/commands":
+            return httpx.Response(200, json={"id": body["id"], "status": "accepted"})
+        raise AssertionError(f"unexpected {p}")
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        return handler(request)
+
+    plan_with_lev: dict[str, Any] = {
+        "market": {"kind": "compute", "product": "nvda", "marketId": "nvda-1", "name": "NVIDIA", "maxLeverage": 5},
+        "strategy": "often",
+        "cash": "10000000",
+        "size": {"min": "1000000", "max": "2000000"},
+        "side": "long",
+    }
+    note_input = {"text": "Avoid overnight"}
+
+    with DefianceClient(wallet_session="0xtok", transport=httpx.MockTransport(handler)) as client:
+        assert client.dee.state()["cash"] == "12345678"
+        assert client.dee.runs()["runs"][0]["id"] == "r1"
+        assert client.dee.run_trades("r1") == {"trades": []}
+        client.dee.run_events("r1")
+        client.dee.run_events("r1", after=0)
+        assert recorded[-2][1].endswith("/v1/dee/runs/r1/events")
+        assert recorded[-1][1].endswith("/v1/dee/runs/r1/events?after=0")
+
+        reply = client.dee.chat(
+            "Status?",
+            history=[{"role": "user", "text": "Hi"}],
+        )
+        assert reply["reply"] == "Hello"
+        chat_body = recorded[-1][2]
+        assert chat_body["text"] == "Status?"
+        assert chat_body["available"] == "12345678"
+        assert chat_body["state"] == {"enabled": True, "cash": "12345678"}
+        assert chat_body["markets"] == [DEE_VIEWS_MARKET]
+        assert chat_body["history"] == [{"role": "user", "text": "Hi"}]
+
+        # Explicit state=None skips GET /v1/dee and omits available
+        before_none = len(recorded)
+        client.dee.chat("No state", state=None)
+        assert not any("/v1/dee" in u for _, u, _ in recorded[before_none:])
+        assert recorded[-1][2]["state"] is None
+        assert "available" not in recorded[-1][2]
+
+        # Replay strips maxLeverage without mutating caller dict
+        assert client.dee.replay(plan_with_lev) == {"rounds": 4}
+        assert "maxLeverage" not in recorded[-1][2]["plan"]["market"]
+        assert plan_with_lev["market"]["maxLeverage"] == 5
+
+        # Command: start auto-generates UUIDv4 id and strips maxLeverage
+        start_res = client.dee.command({"kind": "start", "plan": plan_with_lev})
+        assert uuid.UUID(start_res["id"]).version == 4
+        assert "maxLeverage" not in recorded[-1][2]["plan"]["market"]
+        assert plan_with_lev["market"]["maxLeverage"] == 5
+
+        # Command: remember defaults note.source to "person" without mutating caller dict
+        rem_res = client.dee.command({"id": "cmd-1", "kind": "remember", "note": note_input})
+        assert rem_res["id"] == "cmd-1"
+        assert recorded[-1][2]["note"] == {"text": "Avoid overnight", "source": "person"}
+        assert "source" not in note_input
+
+        # Command: remember keeps explicit source="chat"; forget does not invent source
+        client.dee.command({"id": "cmd-2", "kind": "remember", "note": {"text": "x", "source": "chat"}})
+        assert recorded[-1][2]["note"]["source"] == "chat"
+        client.dee.command({"id": "cmd-3", "kind": "forget", "note": {"id": "n-1"}})
+        assert recorded[-1][2]["note"] == {"id": "n-1"}
+
+    # Refused session on GET /v1/dee aborts chat BEFORE any market requests
+    refused_paths: list[str] = []
+
+    def refuse_handler(request: httpx.Request) -> httpx.Response:
+        refused_paths.append(request.url.path)
+        return httpx.Response(403, json={"error": "Dee isn't open to this account"})
+
+    with DefianceClient(wallet_session="0xtok", transport=httpx.MockTransport(refuse_handler)) as denied:
+        with pytest.raises(DefianceApiError) as exc_info:
+            denied.dee.chat("Hello")
+        assert exc_info.value.status == 403
+    assert refused_paths == ["/v1/dee"]
+
+    async with AsyncDefianceClient(
+        wallet_session="0xtok", transport=httpx.MockTransport(async_handler)
+    ) as aclient:
+        assert (await aclient.dee.chat("Async hi"))["reply"] == "Hello"
+        assert (await aclient.dee.replay(plan_with_lev)) == {"rounds": 4}
+        assert "maxLeverage" not in recorded[-1][2]["plan"]["market"]
+        ares = await aclient.dee.command({"kind": "remember", "note": {"text": "Async note"}})
+        assert uuid.UUID(ares["id"]).version == 4
+        assert recorded[-1][2]["note"]["source"] == "person"
+
+
+@pytest.mark.asyncio
+async def test_studio_run_backtest_sync_and_async(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    async def fake_async_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("defiance_sdk.client.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("defiance_sdk.client.time.sleep", fake_sleep)
+    monkeypatch.setattr("defiance_sdk.client.asyncio.sleep", fake_async_sleep)
+
+    bodies: list[dict[str, Any]] = []
+    polls_until_done = [2]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if "prompt" in body:
+            return httpx.Response(202, json={"id": body["id"], "status": "queued"})
+        polls_until_done[0] -= 1
+        status = "done" if polls_until_done[0] <= 0 else "queued"
+        return httpx.Response(200, json={"id": body["id"], "status": status})
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        return handler(request)
+
+    with DefianceClient(transport=httpx.MockTransport(handler)) as client:
+        # Auto-generates UUIDv4 when id omitted; clamps poll floor to 0.25s; stops once done
+        done = client.studio.run_backtest({"prompt": "Backtest ETH"}, timeout=10, poll=0.05)
+        assert done["status"] == "done"
+        assert uuid.UUID(done["id"]).version == 4
+        assert bodies[1] == {"id": done["id"]}
+        assert sleeps == [0.25, 0.25]
+
+        # Returns queued when timeout budget runs out
+        sleeps.clear()
+        polls_until_done[0] = 99
+        still_queued = client.studio.run_backtest(
+            {"id": JOB_UUID, "prompt": "Slow job"}, timeout=3.0, poll=1.5
+        )
+        assert still_queued == {"id": JOB_UUID, "status": "queued"}
+        assert sleeps == [1.5, 1.5]
+
+        # timeout=0 returns initial queued job with zero sleeps
+        sleeps.clear()
+        immediate = client.studio.run_backtest({"id": JOB_UUID, "prompt": "No wait"}, timeout=0)
+        assert immediate["status"] == "queued"
+        assert sleeps == []
+
+    sleeps.clear()
+    polls_until_done[0] = 1
+    async with AsyncDefianceClient(transport=httpx.MockTransport(async_handler)) as aclient:
+        adone = await aclient.studio.run_backtest({"prompt": "Async ETH"}, timeout=10, poll=1.5)
+        assert adone["status"] == "done"
+        assert sleeps == [1.5]

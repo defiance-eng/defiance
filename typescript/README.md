@@ -56,7 +56,7 @@ if (job.status === "done") console.log(job.result?.reply, job.result?.report?.re
 else console.error("Backtest failed", job.result?.reply);
 ```
 
-For a saved flow, send `{ id, flow }` in place of the prompt.
+For a saved flow, send `{ id, flow }` in place of the prompt. `client.studio.runBacktest({ prompt })` runs the same loop in one call: it starts the job, polls while it is queued and returns the last job it read.
 
 ## Read a Studio research chat
 
@@ -74,6 +74,18 @@ for await (const part of streamStudioChat({ client, prompt: "Compare two BTC mom
 ```
 
 Call `poll()` again for later updates. It also works when you omit `client`. If you supply a client, you can call `client.studio.getResearch(jobId)` with the signed ID from the start response.
+
+## Talk to Dee
+
+`client.dee` covers Dee, the autotrade agent: `state()`, `runs()`, `runTrades(id)`, `runEvents(id)`, `markets()`, `chat(...)`, `replay(plan)` and `command(...)`. It needs a wallet session for an account Dee is open to.
+
+```ts
+const answer = await client.dee.chat({ text: "Set up a balanced plan on Bitcoin with 25 dollars." });
+console.log(answer.reply);
+if (answer.plan) console.log(await client.dee.replay(answer.plan));
+```
+
+`chat` sends the account's Dee state and the markets Dee can trade along with the message, as defiance.so does. A plan, size or control in the answer is a proposal: nothing changes until `client.dee.command(...)` sends it. `start` begins a run with real funds, so show the plan to the account holder first, and reuse the command's `id` when you retry or read its status.
 
 ## Authenticate a wallet
 

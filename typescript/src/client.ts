@@ -2,6 +2,7 @@ import { CookieJar } from "tough-cookie";
 import type { paths as CorePaths } from "./generated/core.js";
 import type { paths as StudioPaths, components as StudioModels } from "./generated/studio.js";
 import { routes } from "./generated/routes.js";
+import { DeeClient } from "./dee.js";
 
 export const CORE_URL = "https://api.defiance.so";
 export const STUDIO_URL = "https://defiance.so";
@@ -232,6 +233,9 @@ export class EndpointClient<Paths> {
 
 type MarketQuery = NonNullable<CorePaths["/v1/markets"]["get"]["parameters"]["query"]>;
 type BacktestBody = JsonBody<StudioPaths["/api/dee/backtest/"]["post"]>;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+/** A backtest to start: a prompt or a flow, with the job ID optional. */
+export type RunBacktestBody = DistributiveOmit<Extract<BacktestBody, { prompt: unknown } | { flow: unknown }>, "id"> & { id?: string };
 type PmRegistryQuery = NonNullable<StudioPaths["/api/dee/pm-registry/"]["get"]["parameters"]["query"]>;
 type StudioSchema = StudioModels["schemas"];
 export class StudioClient extends EndpointClient<StudioPaths> {
@@ -247,6 +251,30 @@ export class StudioClient extends EndpointClient<StudioPaths> {
 
   getBacktest(id: string, signal?: AbortSignal) {
     return this.backtest({ id }, signal);
+  }
+
+  /**
+   * Starts a backtest and polls until it is no longer queued. A missing `id` gets a new UUID.
+   * Returns the last job read, which is still `queued` when `timeoutMs` (default 120 s) runs out.
+   */
+  async runBacktest(
+    body: RunBacktestBody,
+    options: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {},
+  ) {
+    const id = body.id ?? globalThis.crypto.randomUUID();
+    const deadline = Date.now() + (options.timeoutMs ?? 120_000);
+    const pollMs = Math.max(250, options.pollMs ?? 1500);
+    let job = await this.backtest({ ...body, id } as BacktestBody, options.signal);
+    while (job.status === "queued" && Date.now() + pollMs <= deadline) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(done, pollMs);
+        function done() { options.signal?.removeEventListener("abort", stop); resolve(); }
+        function stop() { clearTimeout(timer); reject(options.signal?.reason); }
+        options.signal?.addEventListener("abort", stop, { once: true });
+      });
+      job = await this.getBacktest(id, options.signal);
+    }
+    return job;
   }
 
   getResearch(jobId: string, signal?: AbortSignal) {
@@ -284,11 +312,14 @@ function readSession(value: unknown): WalletSession {
 export class DefianceClient {
   readonly core: EndpointClient<CorePaths>;
   readonly studio: StudioClient;
+  /** Dee, the autotrade agent: state and runs, chat, and plan replay. */
+  readonly dee: DeeClient;
 
   constructor(options: ClientOptions = {}) {
     const transport = new Transport({ ...options });
     this.core = new EndpointClient(transport, "core");
     this.studio = new StudioClient(transport, "studio");
+    this.dee = new DeeClient(this.core, this.studio);
   }
 
   readonly markets = {

@@ -67,7 +67,22 @@ with DefianceClient() as client:
         print("Backtest failed:", (job.get("result") or {}).get("reply"))
 ```
 
+`client.studio.run_backtest({"prompt": ...})` runs the same loop in one call: it starts the job, polls while it is queued and returns the last job it read.
+
 For a structured FlowGraph, construct it with `FlowBuilder` and send `{"id": job_id, "flow": graph}` instead of `prompt`. Quant research chat uses a separate protocol: start with `POST /api/dee/studio-chat/` (or `client.stream_studio_chat(body)` to handle both immediate SSE and buffered JSON job responses), then poll the server-issued `jobId` with `client.studio.get_research(job_id)`.
+
+## Talk to Dee
+
+`client.dee` covers Dee, the autotrade agent: `state()`, `runs()`, `run_trades(run_id)`, `run_events(run_id)`, `markets()`, `chat(text)`, `replay(plan)` and `command(command)`, sync and async. It needs a wallet session for an account Dee is open to.
+
+```python
+answer = client.dee.chat("Set up a balanced plan on Bitcoin with 25 dollars.")
+print(answer["reply"])
+if answer.get("plan"):
+    print(client.dee.replay(answer["plan"]))
+```
+
+`chat` sends the account's Dee state and the markets Dee can trade along with the message, as defiance.so does. A plan, size or control in the answer is a proposal: nothing changes until `client.dee.command(...)` sends it. `start` begins a run with real funds, so show the plan to the account holder first, and reuse the command's `id` when you retry or read its status.
 
 ## Authenticate a wallet
 

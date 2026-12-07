@@ -37,6 +37,15 @@ from .contracts import (
     format_usdc_units,
     parse_usdc_units,
 )
+from .dee import (
+    DEE_VIEWS_MARKET,
+    AsyncDeeClient,
+    DeeClient,
+    DeeMarket,
+    async_load_dee_markets,
+    core_plan,
+    load_dee_markets,
+)
 from .errors import DefianceApiError
 from .flow import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
@@ -92,6 +101,13 @@ __all__ = [
     "AsyncEndpointClient",
     "StudioClient",
     "AsyncStudioClient",
+    "DeeClient",
+    "AsyncDeeClient",
+    "DeeMarket",
+    "DEE_VIEWS_MARKET",
+    "core_plan",
+    "load_dee_markets",
+    "async_load_dee_markets",
     "WalletChallenge",
     "WalletSession",
     "HYPEREVM_CHAIN_ID",

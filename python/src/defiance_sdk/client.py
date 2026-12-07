@@ -15,9 +15,11 @@ import threading
 import time
 from typing import Any, Literal
 from urllib.parse import quote, urlencode, urlsplit
+import uuid
 
 import httpx
 
+from .dee import AsyncDeeClient, DeeClient
 from .errors import DefianceApiError
 from .routes import ROUTES
 from .streams import SseEvent, StudioChatChunk, aiter_sse_bytes, iter_sse_bytes
@@ -502,6 +504,33 @@ class StudioClient(EndpointClient):
     def get_backtest(self, backtest_id: str, *, timeout: float | None = None) -> Any:
         return self.backtest({"id": backtest_id}, timeout=timeout)
 
+    def run_backtest(
+        self,
+        body: Mapping[str, Any],
+        *,
+        timeout: float = 120.0,
+        poll: float = 1.5,
+        request_timeout: float | None = None,
+    ) -> Any:
+        """Start a backtest and poll until no longer queued (or `timeout` seconds elapse).
+
+        A missing `id` gets a new UUIDv4. Returns the last job read, even if still `queued`.
+        """
+        raw_id = body.get("id")
+        job_id = raw_id if isinstance(raw_id, str) and raw_id else str(uuid.uuid4())
+        payload = {**dict(body), "id": job_id}
+        step = max(0.25, float(poll))
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        job = self.backtest(payload, timeout=request_timeout)
+        while (
+            isinstance(job, Mapping)
+            and job.get("status") == "queued"
+            and time.monotonic() + step <= deadline
+        ):
+            time.sleep(step)
+            job = self.get_backtest(job_id, timeout=request_timeout)
+        return job
+
     def get_research(self, job_id: str, *, timeout: float | None = None) -> Any:
         return self.request(
             "GET", "/api/dee/studio-chat/", query={"jobId": job_id}, timeout=timeout
@@ -596,6 +625,7 @@ class DefianceClient:
         self._guest_lane_locks: dict[str, threading.Lock] = {}
         self.core = EndpointClient(self, "core")
         self.studio = StudioClient(self, "studio")
+        self.dee = DeeClient(self)
         self.markets = _MarketsHelper(self.core)
         self.auth = _AuthHelper(self.core)
 
@@ -910,6 +940,33 @@ class AsyncStudioClient(AsyncEndpointClient):
     async def get_backtest(self, backtest_id: str, *, timeout: float | None = None) -> Any:
         return await self.backtest({"id": backtest_id}, timeout=timeout)
 
+    async def run_backtest(
+        self,
+        body: Mapping[str, Any],
+        *,
+        timeout: float = 120.0,
+        poll: float = 1.5,
+        request_timeout: float | None = None,
+    ) -> Any:
+        """Start a backtest and poll until no longer queued (or `timeout` seconds elapse).
+
+        A missing `id` gets a new UUIDv4. Returns the last job read, even if still `queued`.
+        """
+        raw_id = body.get("id")
+        job_id = raw_id if isinstance(raw_id, str) and raw_id else str(uuid.uuid4())
+        payload = {**dict(body), "id": job_id}
+        step = max(0.25, float(poll))
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        job = await self.backtest(payload, timeout=request_timeout)
+        while (
+            isinstance(job, Mapping)
+            and job.get("status") == "queued"
+            and time.monotonic() + step <= deadline
+        ):
+            await asyncio.sleep(step)
+            job = await self.get_backtest(job_id, timeout=request_timeout)
+        return job
+
     async def get_research(self, job_id: str, *, timeout: float | None = None) -> Any:
         return await self.request(
             "GET", "/api/dee/studio-chat/", query={"jobId": job_id}, timeout=timeout
@@ -1003,6 +1060,7 @@ class AsyncDefianceClient:
         self._guest_lane_locks: dict[str, asyncio.Lock] = {}
         self.core = AsyncEndpointClient(self, "core")
         self.studio = AsyncStudioClient(self, "studio")
+        self.dee = AsyncDeeClient(self)
         self.markets = _AsyncMarketsHelper(self.core)
         self.auth = _AsyncAuthHelper(self.core)
 
