@@ -376,7 +376,10 @@ test("Studio chat start still surfaces the stream HTTP error with its exact resp
 });
 
 test("FlowBuilder builds valid FlowGraph and validates catalog count", () => {
-  assert.equal(FLOW_CATALOG_NODES.length, 37);
+  assert.equal(FLOW_CATALOG_NODES.length, 39);
+  const catalogTypes = new Set(FLOW_CATALOG_NODES.map(n => n.type));
+  assert.ok(catalogTypes.has("data-flow-feed"));
+  assert.ok(catalogTypes.has("data-meteora-dlmm"));
   const flow = new FlowBuilder("flow-btc-test", "BTC Trend Test")
     .market("btc")
     .node("n-data", "data-btc-candles", { asset: "BTC", interval: "1h", lookback: "3m" })
@@ -385,8 +388,30 @@ test("FlowBuilder builds valid FlowGraph and validates catalog count", () => {
     .build();
 
   assert.equal(flow.homeMarket, "BTC");
+  assert.equal("researchStudy" in flow, false);
   assert.deepEqual(validateFlowGraph(flow), []);
   assert.ok(validateFlowGraph({ ...flow, edges: [{ id: "bad", from: "n-data", fromPort: "out", to: "missing", toPort: "in" }] }).length > 0);
+
+  const studyFlow = new FlowBuilder("flow-study", "Param Study")
+    .researchStudy("parameters")
+    .node("n-flow", "data-flow-feed", { feed: "exchange_flows" })
+    .node("n-act", "act-buy", { side: "buy", asset: "BTC", sizePct: 10 })
+    .connect("n-flow", "n-act")
+    .build();
+  assert.equal(studyFlow.researchStudy, "parameters");
+  assert.deepEqual(validateFlowGraph(studyFlow), []);
+});
+
+test("streamStudioChat forwards optional threadId only when set", async () => {
+  const bodies = [];
+  const fetch = async (_target, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ jobId: "t." + "b".repeat(64) }, { status: 202 });
+  };
+  for await (const _ of streamStudioChat({ prompt: "Turn 1", threadId: "thread_01.alpha", stream: false, fetch })) {
+    // drained
+  }
+  assert.deepEqual(bodies, [{ prompt: "Turn 1", threadId: "thread_01.alpha" }]);
 });
 
 test("edits to graph inputs and previously built graphs cannot affect sibling builds", () => {

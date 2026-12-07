@@ -36,6 +36,7 @@ export interface FlowReference {
 
 export interface FlowGraph {
   id: string;
+  researchStudy?: 'parameters';
   name: string;
   version: number;
   templateId?: string;
@@ -53,7 +54,7 @@ export interface FlowCatalogDescriptor {
   readonly subtitle: string;
 }
 
-/** All 37 catalog node types supported by Defiance AI Studio FlowGraph execution. */
+/** All 39 catalog node types supported by Defiance AI Studio FlowGraph execution. */
 export const FLOW_CATALOG_NODES: readonly FlowCatalogDescriptor[] = [
   { type: 'data-eth-candles', family: 'data', title: 'ETH Candles', subtitle: 'Binance ETH-USDT spot OHLCV' },
   { type: 'data-btc-candles', family: 'data', title: 'BTC Candles', subtitle: 'Binance BTC-USDT 6y OHLCV' },
@@ -62,6 +63,7 @@ export const FLOW_CATALOG_NODES: readonly FlowCatalogDescriptor[] = [
   { type: 'data-btc-cvd', family: 'data', title: 'BTC Futures CVD + OI', subtitle: 'Orderflow delta & open interest' },
   { type: 'data-btc-book', family: 'data', title: 'BTC L2 Order Book', subtitle: 'Top-20 depth, spread & L5 OFI' },
   { type: 'data-eth-funding', family: 'data', title: 'Perp Funding Rate', subtitle: 'Historic perpetual funding & carry' },
+  { type: 'data-flow-feed', family: 'data', title: 'Flows', subtitle: 'Stablecoin mints, exchange net flows, Coinbase spot flow, OI & liquidations' },
   { type: 'data-macro-us10y', family: 'data', title: 'US10Y Yield Close', subtitle: '16:00 ET Treasury close -> next UTC' },
   { type: 'data-polymarket', family: 'data', title: 'Polymarket CLOB', subtitle: 'Live Gamma + CLOB binary YES/NO tape & 2-sided MM' },
   { type: 'data-defiance-mindshare', family: 'data', title: 'Defiance Mindshare', subtitle: '818-account CT, Tech/AI & PM attention share' },
@@ -70,6 +72,7 @@ export const FLOW_CATALOG_NODES: readonly FlowCatalogDescriptor[] = [
   { type: 'data-memecoin-callouts', family: 'data', title: 'Memecoin Callouts', subtitle: 'Copy or fade Fomo, Pump.fun wallets & X callers' },
   { type: 'data-google-trends', family: 'data', title: 'Google Trends', subtitle: 'Topic search interest (0-100) & breakout spikes' },
   { type: 'data-solana-launches', family: 'data', title: 'Solana Launches', subtitle: '14d Solana launchpad universe with bundle/dev/insider telemetry' },
+  { type: 'data-meteora-dlmm', family: 'data', title: 'Meteora LP Pools', subtitle: 'DLMM and DAMM v2 pool prices, LP fees and liquidity' },
   { type: 'data-merge', family: 'data', title: 'Merge Data', subtitle: 'Causally join candles, funding & alt streams' },
   { type: 'model-as-quoter', family: 'model', title: 'Quoting & MM Model', subtitle: 'Avellaneda-Stoikov, GLFT, FV2 Microprice, Toxicity-Guarded' },
   { type: 'model-regression', family: 'model', title: 'Statistical & Quant ML', subtitle: 'Ridge, OLS, Logistic, EMOS, Kalman, GARCH, Hawkes, OU, Kelly' },
@@ -110,6 +113,7 @@ export class FlowBuilder {
   private readonly id: string;
   private readonly name: string;
   private readonly version: number;
+  private researchStudyKind?: 'parameters';
   private homeMarket?: string;
   private readonly markets: FlowMarketRole[] = [];
   private readonly references: FlowReference[] = [];
@@ -120,6 +124,11 @@ export class FlowBuilder {
     this.id = id;
     this.name = name;
     this.version = version;
+  }
+
+  researchStudy(kind: 'parameters' = 'parameters'): this {
+    this.researchStudyKind = kind;
+    return this;
   }
 
   market(asset: string, canTrade = true): this {
@@ -171,6 +180,7 @@ export class FlowBuilder {
   build(): FlowGraph {
     const graph: FlowGraph = {
       id: this.id,
+      ...(this.researchStudyKind ? { researchStudy: this.researchStudyKind } : {}),
       name: this.name,
       version: this.version,
       ...(this.homeMarket ? { homeMarket: this.homeMarket } : {}),

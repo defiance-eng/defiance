@@ -215,6 +215,8 @@ export interface StudioChatStreamOptions {
   history?: Array<{ role: 'user' | 'dee'; text: string }>;
   graph?: Record<string, unknown> | null;
   report?: Record<string, unknown> | null;
+  /** Keeps the turns of one conversation in one research thread (`^[a-zA-Z0-9._-]{3,80}$`). */
+  threadId?: string;
   /** Reuse this client's credentials, cookie jar and connection settings for the start and all polls. */
   client?: DefianceClient;
   bearerToken?: string;
@@ -249,6 +251,7 @@ export async function* streamStudioChat<T = unknown>(
       // Research accepts a draft graph as context, including partially built graphs.
       graph: options.graph as StudioModels['schemas']['FlowGraph'] | null | undefined,
       report: options.report,
+      ...(options.threadId !== undefined ? { threadId: options.threadId } : {}),
     },
     signal: options.signal,
   }));

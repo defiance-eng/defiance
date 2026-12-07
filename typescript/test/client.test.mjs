@@ -15,10 +15,14 @@ test("calls the two production hosts on their own paths and retains opaque query
   await client.markets.list({ limit: 7, q: "A & B" });
   await client.markets.get("views:123/456");
   await client.studio.flowMarkets({ kind: "views", cursor: "abc==" });
+  await client.studio.pmRegistry({ category: "crypto", venue: "kalshi", limit: 25 });
+  await client.studio.pmRegistry();
   assert.deepEqual(seen, [
     ["https://api.defiance.so/v1/markets?limit=7&q=A+%26+B", null],
     ["https://api.defiance.so/v1/markets/views%3A123%2F456", null],
     ["https://defiance.so/api/dee/flow-markets/?kind=views&cursor=abc%3D%3D", null],
+    ["https://defiance.so/api/dee/pm-registry/?category=crypto&venue=kalshi&limit=25", null],
+    ["https://defiance.so/api/dee/pm-registry/", null],
   ]);
 });
 

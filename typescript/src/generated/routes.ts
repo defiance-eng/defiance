@@ -283,6 +283,10 @@ export const routes = {
       "credential": "walletSession",
       "origin": true
     },
+    "GET /api/dee/pm-registry/": {
+      "credential": null,
+      "origin": false
+    },
     "GET /api/dee/ct-accounts/": {
       "credential": null,
       "origin": false

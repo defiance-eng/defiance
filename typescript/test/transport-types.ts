@@ -7,17 +7,22 @@ async function check() {
   rows[0].asset;
   const refs = await client.studio.flowMarkets({ kind: "attention" });
   refs.next;
+  const registry = await client.studio.pmRegistry({ category: "crypto", venue: "kalshi", limit: 10 });
+  registry.pairs;
+  await client.studio.request("GET", "/api/dee/alt-feed/", { query: { kind: "flows", feed: "exchange_flows", scope: "btc" } });
   const run = await client.studio.backtest({ id: crypto.randomUUID(), prompt: "Backtest BTC" });
   run.result?.report?.data_hash;
+  run.result?.report?.dlmm_metrics;
   await client.studio.request("POST", "/api/dee/strategies/", { body: {
     action: "close_position", venue: "hyperliquid", instrument: "BTC", side: "long", notionalUsd: 25,
   } });
   // @ts-expect-error A Hyperliquid sweep requires its amount in USDC base units.
   await client.studio.request("POST", "/api/dee/strategies/", { body: { action: "sweep_agent_funds", venue: "hyperliquid" } });
-  for await (const part of streamStudioChat({ client, prompt: "Review my flow" })) {
+  for await (const part of streamStudioChat({ client, prompt: "Review my flow", threadId: "thread-1" })) {
     if (part.kind === "json" && part.poll) {
       const job = await part.poll(AbortSignal.timeout(1000));
       job.result?.proposal?.graph;
+      job.result?.proposal?.verdict;
     }
   }
   // @ts-expect-error Restrict calls to the paths in the public specification.

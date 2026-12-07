@@ -308,6 +308,10 @@ ROUTES: dict[str, dict[str, dict[str, object]]] = {
       "credential": "walletSession",
       "origin": False
     },
+    "GET /api/dee/pm-registry/": {
+      "credential": None,
+      "origin": False
+    },
     "GET /api/dee/poly-markets/": {
       "credential": None,
       "origin": False

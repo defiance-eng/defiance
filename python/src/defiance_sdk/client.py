@@ -511,6 +511,25 @@ class StudioClient(EndpointClient):
         query = {"id": strategy_id} if strategy_id is not None else None
         return self.request("GET", "/api/dee/publish/", query=query)
 
+    def pm_registry(
+        self,
+        *,
+        category: str | None = None,
+        venue: str | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        query: dict[str, Any] = {}
+        if category is not None:
+            query["category"] = category
+        if venue is not None:
+            query["venue"] = venue
+        if limit is not None:
+            query["limit"] = limit
+        return self.request(
+            "GET", "/api/dee/pm-registry/", query=query or None, timeout=timeout
+        )
+
 
 class _MarketsHelper:
     def __init__(self, core: EndpointClient) -> None:
@@ -899,6 +918,25 @@ class AsyncStudioClient(AsyncEndpointClient):
     async def published(self, strategy_id: str | None = None) -> Any:
         query = {"id": strategy_id} if strategy_id is not None else None
         return await self.request("GET", "/api/dee/publish/", query=query)
+
+    async def pm_registry(
+        self,
+        *,
+        category: str | None = None,
+        venue: str | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        query: dict[str, Any] = {}
+        if category is not None:
+            query["category"] = category
+        if venue is not None:
+            query["venue"] = venue
+        if limit is not None:
+            query["limit"] = limit
+        return await self.request(
+            "GET", "/api/dee/pm-registry/", query=query or None, timeout=timeout
+        )
 
 
 class _AsyncMarketsHelper:

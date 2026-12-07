@@ -232,6 +232,7 @@ export class EndpointClient<Paths> {
 
 type MarketQuery = NonNullable<CorePaths["/v1/markets"]["get"]["parameters"]["query"]>;
 type BacktestBody = JsonBody<StudioPaths["/api/dee/backtest/"]["post"]>;
+type PmRegistryQuery = NonNullable<StudioPaths["/api/dee/pm-registry/"]["get"]["parameters"]["query"]>;
 type StudioSchema = StudioModels["schemas"];
 export class StudioClient extends EndpointClient<StudioPaths> {
   flowMarkets(): Promise<StudioSchema["StudioPairMeta"][]>;
@@ -254,6 +255,10 @@ export class StudioClient extends EndpointClient<StudioPaths> {
 
   published(id?: string) {
     return this.request("GET", "/api/dee/publish/", { query: { id } });
+  }
+
+  pmRegistry(query?: PmRegistryQuery, signal?: AbortSignal) {
+    return this.request("GET", "/api/dee/pm-registry/", { query, signal });
   }
 }
 

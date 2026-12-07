@@ -271,9 +271,29 @@ export interface paths {
         put?: never;
         /**
          * Optimize a candle strategy
-         * @description Only eligible candle flows can use the optimizer. A guest run allows up to 500 trials and two CPU seconds. Only the training winner has holdout and full-period metrics. Read fallbackNote when present.
+         * @description Candle flows run on the optimizer: only the training winner has holdout and full-period metrics, and fallbackNote says when other data was used. Other flows Studio can study return ok and study. A guest run allows up to 500 trials and two CPU seconds.
          */
         post: operations["optimizeFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dee/pm-registry/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the Kalshi and Polymarket registry
+         * @description The prediction markets Studio tracks on Kalshi and Polymarket, the events listed on both venues with the spread between their books, and Polymarket negative-risk events. Each list holds up to limit entries. When the registry cannot be read the response is still 200, with ok false and empty lists.
+         */
+        get: operations["listPredictionMarketRegistry"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -612,6 +632,8 @@ export interface components {
             writes_used?: number;
         };
         BacktestFill: {
+            /** @enum {string} */
+            book_outcome?: "YES" | "NO";
             decision?: {
                 at: string;
                 edges: string[];
@@ -622,6 +644,17 @@ export interface components {
             dex_url?: string;
             entry: string;
             entry_price?: number;
+            /** @description Per-venue legs of a hedged fill. */
+            execution_legs?: {
+                entry_price?: number;
+                exit_price?: number;
+                fee?: number;
+                funding?: number;
+                qty?: number;
+                /** @enum {string} */
+                side?: "long" | "short";
+                venue?: string;
+            }[];
             exit: string;
             exit_price?: number;
             fee?: number;
@@ -764,6 +797,12 @@ export interface components {
             benchmark_weights?: {
                 [key: string]: number;
             };
+            /** @enum {string} */
+            bollinger_basis?: "window_mean";
+            /** @description The order books a prediction-market replay read: mode, outcome, markets, observed and synchronized minutes. */
+            book_evidence?: {
+                [key: string]: unknown;
+            };
             buy_hold: number;
             buy_hold_pct?: number | null;
             caller_breakdown?: components["schemas"]["CallerAttributionRow"][];
@@ -780,6 +819,10 @@ export interface components {
             ][];
             data_hash: string;
             days: number;
+            /** @description Meteora DLMM or DAMM v2 liquidity-position metrics. */
+            dlmm_metrics?: {
+                [key: string]: unknown;
+            };
             engine_version?: string;
             equity: number;
             execution_assumptions?: components["schemas"]["BacktestExecutionAssumptions"];
@@ -797,7 +840,10 @@ export interface components {
                 signal_venue: string;
             };
             funding_pnl?: number;
+            /** @enum {string} */
+            funding_price_basis?: "settlement_candle_open";
             hedge_report?: components["schemas"]["BacktestHedgeReport"];
+            hyperliquid_prices_verified?: boolean;
             indicator_by_asset?: {
                 [key: string]: {
                     data: [
@@ -821,6 +867,10 @@ export interface components {
                 upperThreshold?: number;
             };
             interval?: string;
+            /** @description Lighter maker ladder replay details. */
+            ladder?: {
+                [key: string]: unknown;
+            };
             matched_posts?: number;
             max_drawdown_pct: number;
             memecoin_summary?: components["schemas"]["MemecoinSummary"];
@@ -851,6 +901,17 @@ export interface components {
             open: number;
             order_priority?: string[];
             pair_breakdown?: components["schemas"]["BacktestPairBreakdown"][];
+            /** @description A parameter study: the parameter searched, the training and validation windows, and the value selected. */
+            parameter_search?: {
+                no_executions?: boolean;
+                parameter?: string;
+                selected?: number;
+                train_from?: string;
+                validation_from?: string;
+                validation_through?: string;
+            } & {
+                [key: string]: unknown;
+            };
             plan: {
                 cost_bps: number;
                 hold_days: number;
@@ -867,6 +928,15 @@ export interface components {
             return_ex_best_day_pct?: number;
             return_pct: number;
             rule: string;
+            /** @description Per series: first and last bar and how many bars were observed. */
+            series_coverage?: {
+                [key: string]: {
+                    first?: string;
+                    last?: string;
+                    observed_bars?: number;
+                    price_bars?: number;
+                };
+            };
             signal_assets?: string[];
             signals: number;
             skipped: number;
@@ -1053,6 +1123,11 @@ export interface components {
             name: string;
             nodes: components["schemas"]["FlowNode"][];
             references?: components["schemas"]["FlowReference"][];
+            /**
+             * @description Marks a graph built for a parameter study.
+             * @enum {string}
+             */
+            researchStudy?: "parameters";
             templateId?: string;
             version: number;
         };
@@ -1098,7 +1173,7 @@ export interface components {
             volume10dMultiple?: number;
         };
         /** @enum {string} */
-        LiveAltKind: "trends" | "mindshare" | "social" | "candles" | "funding" | "polymarket" | "custom" | "callouts";
+        LiveAltKind: "trends" | "mindshare" | "social" | "candles" | "funding" | "polymarket" | "custom" | "flows" | "callouts";
         LiveAltSnapshot: {
             bars?: {
                 close: number;
@@ -1279,6 +1354,117 @@ export interface components {
             prompt: string;
             rationale: string;
         };
+        /** @description One event listed on both Kalshi and Polymarket, with both books and the spread between them. */
+        PmCrossVenuePair: {
+            best_gross_arb_bps?: number;
+            best_net_arb_bps?: number;
+            canonical_id: string;
+            category: string;
+            close_time?: string;
+            /** @description EXACT_ARB when both contracts settle on the same rule, CORRELATED_SPREAD when they only move together. */
+            equivalence_class: string;
+            invert_poly?: boolean;
+            kalshi_mid?: number;
+            kalshi_series?: string;
+            kalshi_ticker: string;
+            kalshi_title?: string;
+            kalshi_vol_24h?: number;
+            kalshi_yes_ask?: number;
+            kalshi_yes_bid?: number;
+            mid_spread_bps?: number;
+            poly_condition_id?: string;
+            poly_mid?: number;
+            poly_no_token_id?: string;
+            poly_question?: string;
+            poly_safe_slug?: string;
+            poly_slug: string;
+            poly_vol_24h?: number;
+            poly_yes_ask?: number;
+            poly_yes_bid?: number;
+            poly_yes_token_id?: string;
+            rule_note?: string;
+            tier: number;
+        };
+        /** @description A Polymarket negative-risk event: mutually exclusive outcomes whose YES prices should sum to one. */
+        PmNegRiskEvent: {
+            category?: string;
+            end_date?: string;
+            event_slug?: string;
+            gamma_sum_yes?: number;
+            latest_long_edge_bps?: number | null;
+            latest_min_ask_depth_usd?: number | null;
+            latest_overround_bps?: number | null;
+            latest_short_edge_bps?: number | null;
+            legs?: components["schemas"]["PmNegRiskLeg"][];
+            listed_legs?: number;
+            n_legs?: number;
+            neg_risk?: boolean;
+            neg_risk_augmented?: boolean;
+            neg_risk_market_id?: string;
+            observed_legs?: number;
+            rollup_status?: string;
+            safe_event_slug?: string;
+            sync_bars?: number;
+            tier?: number;
+            title?: string;
+            volume_24h?: number;
+        };
+        PmNegRiskLeg: {
+            condition_id?: string;
+            gamma_yes_px?: number;
+            no_token_id?: string;
+            outcome_label?: string;
+            safe_slug?: string;
+            slug?: string;
+            yes_token_id?: string;
+        };
+        PmRegistry: {
+            backfills?: {
+                [key: string]: unknown;
+            };
+            collector?: {
+                [key: string]: unknown;
+            };
+            kalshi_markets: components["schemas"]["PmRegistryMarket"][];
+            negrisk_events?: components["schemas"]["PmNegRiskEvent"][];
+            ok: boolean;
+            pairs: components["schemas"]["PmCrossVenuePair"][];
+            poly_markets: components["schemas"]["PmRegistryMarket"][];
+            /** @description Counts by venue and category, matched pairs and exact-arbitrage pairs. */
+            summary: {
+                [key: string]: unknown;
+            };
+            updated_utc?: string;
+        };
+        PmRegistryMarket: {
+            canonical_id?: string | null;
+            category: string;
+            close_time?: string;
+            condition_id?: string;
+            equivalence_class?: string | null;
+            event_ticker?: string;
+            last_price?: number;
+            liquidity_usd?: number;
+            mid: number;
+            no_token_id?: string;
+            open_interest?: number;
+            question?: string;
+            rule_note?: string;
+            safe_slug?: string;
+            series_ticker?: string;
+            slug?: string;
+            status?: string;
+            subtitle?: string;
+            ticker?: string;
+            tier: number;
+            title?: string;
+            /** @enum {string} */
+            venue: "kalshi" | "polymarket";
+            volume_24h: number;
+            yes_ask: number;
+            yes_bid: number;
+            yes_token_id?: string;
+        };
         PolyMarketInfo: {
             /** @enum {string} */
             band?: "core" | "outside";
@@ -1369,6 +1555,7 @@ export interface components {
             error?: string | null;
             jobId?: string;
             result?: components["schemas"]["QuantResult"] | null;
+            /** @description running, done or error. A job lost to a restart reads error with currentStep Interrupted. */
             status?: string;
             steps?: string[];
         };
@@ -1379,9 +1566,12 @@ export interface components {
             model?: string;
             proposal?: {
                 auto_apply?: boolean;
+                caveat?: string | null;
                 graph?: components["schemas"]["FlowGraph"];
                 name?: string;
                 summary?: string;
+                /** @description One line on what the research found, at most 160 characters. */
+                verdict?: string;
                 verified_metrics?: {
                     [key: string]: unknown;
                 };
@@ -1972,7 +2162,15 @@ export interface operations {
         parameters: {
             query?: {
                 asset?: string;
+                /** @description A cross-venue pair from the prediction-market registry. */
+                canonicalId?: string;
                 category?: string;
+                /** @description A second market to compare against. */
+                compareMarket?: string;
+                /** @description A second venue to compare against. */
+                compareVenue?: string;
+                /** @description For flows: stablecoin_mints, exchange_flows, cex_flows, coinbase_cvd, open_interest or liquidations. */
+                feed?: string;
                 handle?: string;
                 interval?: string;
                 keyword?: string;
@@ -1980,6 +2178,8 @@ export interface operations {
                 lookback?: string;
                 market?: string;
                 panel?: string;
+                /** @description For flows: all, ethereum, solana, arbitrum, base or hyperliquid. */
+                scope?: string;
                 seriesId?: string;
                 signalForm?: string;
                 source?: string;
@@ -2775,13 +2975,23 @@ export interface operations {
                 asset?: string;
                 /** @description Pass 0 to omit depth. */
                 book?: "0" | "1";
+                /** @description A cross-venue pair from the prediction-market registry. */
+                canonicalId?: string;
                 comparator?: "gte" | "lte" | "both";
+                /** @description A second market to compare against. */
+                compareMarket?: string;
+                /** @description A second venue to compare against. */
+                compareVenue?: string;
+                /** @description For flows: stablecoin_mints, exchange_flows, cex_flows, coinbase_cvd, open_interest or liquidations. */
+                feed?: string;
                 feedKind?: components["schemas"]["LiveAltKind"];
                 indicator?: string;
                 interval?: string;
                 lookback?: string;
                 market?: string;
                 panel?: string;
+                /** @description For flows: all, ethereum, solana, arbitrum, base or hyperliquid. */
+                scope?: string;
                 seriesId?: string;
                 signalAsset?: string;
                 signalForm?: string;
@@ -3093,20 +3303,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
+                    "application/json": ({
+                        algorithm?: string;
+                        availableParams?: string[];
+                        baseline?: {
+                            [key: string]: unknown;
+                        };
+                        cpuLimitSec?: number;
+                        cpuMs?: number;
+                        elapsedMs?: number;
                         fallbackNote?: string;
+                        hitCpuLimit?: boolean;
                         holdoutFrom: string;
-                        top: {
+                        maxTrials?: number;
+                        ok?: boolean;
+                        optimizedParams?: string[];
+                        top: ({
                             fullPct?: number | null;
+                            maxDdPct?: number;
                             oosPct?: number | null;
+                            oosTrades?: number | null;
+                            params?: {
+                                [key: string]: unknown;
+                            };
+                            profitFactor?: number | null;
+                            robustnessPct?: number;
+                            score?: number;
+                            trades?: number;
                             trainPct?: number;
-                        }[];
+                            winRatePct?: number;
+                        } & {
+                            [key: string]: unknown;
+                        })[];
+                        trialsRun?: number;
                         /** @enum {string} */
                         validation: "frozen-winner-v1";
+                    } & {
+                        [key: string]: unknown;
+                    }) | {
+                        /** @enum {boolean} */
+                        ok: true;
+                        study: {
+                            [key: string]: unknown;
+                        };
                     };
                 };
             };
-            /** @description Invalid request, parameters or JSON. */
+            /** @description Invalid request, parameters or JSON. reason is invalid_flow or unsupported_engine. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3148,8 +3391,41 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A required dependency or source is unavailable. */
+            /** @description The optimizer could not run. reason is pod_unavailable, pod_error, no_data, unverified_holdout, worker_busy (with Retry-After) or timeout. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listPredictionMarketRegistry: {
+        parameters: {
+            query?: {
+                /** @description all, or one category such as crypto, macro, politics, sports or weather. */
+                category?: string;
+                limit?: number;
+                /** @description all, kalshi or polymarket. */
+                venue?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The registry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PmRegistry"];
+                };
+            };
+            /** @description Resource unavailable to this caller or this feature is disabled. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3925,6 +4201,8 @@ export interface operations {
                     report?: {
                         [key: string]: unknown;
                     } | null;
+                    /** @description Keeps the turns of one conversation in one research thread. A value that does not match the pattern is ignored. */
+                    threadId?: string;
                 };
             };
         };

@@ -57,10 +57,11 @@ TEST_ACCOUNT = Account.from_key(TEST_PRIVATE_KEY)
 
 def test_routes_manifest_matches_both_specs() -> None:
     assert len(ROUTES["core"]) == 67
-    assert len(ROUTES["studio"]) == 35
+    assert len(ROUTES["studio"]) == 36
     assert ROUTES["core"]["GET /v1/markets"] == {"credential": None, "origin": False}
     assert ROUTES["core"]["POST /v1/probabilities"] == {"credential": None, "origin": False}
     assert ROUTES["core"]["GET /v1/account"] == {"credential": "walletSession", "origin": True}
+    assert ROUTES["studio"]["GET /api/dee/pm-registry/"] == {"credential": None, "origin": False}
     assert ROUTES["studio"]["POST /api/dee/move/"] == {
         "credential": "privyAccessToken",
         "origin": True,
@@ -597,7 +598,10 @@ def test_eip712_builders_and_signature_recovery_against_house_v3_and_rolling() -
 
 
 def test_flow_builder_and_catalog_completeness() -> None:
-    assert len(FLOW_CATALOG_NODES) == 37
+    assert len(FLOW_CATALOG_NODES) == 39
+    catalog_types = {node.type for node in FLOW_CATALOG_NODES}
+    assert "data-flow-feed" in catalog_types
+    assert "data-meteora-dlmm" in catalog_types
     assert len(CUSTOM_MODEL_FORMULA_VARS) == 18
     assert len(CUSTOM_MODEL_ALLOWED_FUNCTIONS) == 10
 
@@ -613,8 +617,20 @@ def test_flow_builder_and_catalog_completeness() -> None:
         .build()
     )
     assert graph["homeMarket"] == "ETH"
+    assert "researchStudy" not in graph
     assert len(graph["nodes"]) == 3
     assert validate_flow_graph(graph) == []
+
+    study_graph = (
+        FlowBuilder("flow-study", "Param Study")
+        .research_study("parameters")
+        .node("n1", "data-meteora-dlmm", {"pool": "SOL-USDC"})
+        .node("n2", "act-buy", {"side": "buy", "sizeUsd": 50})
+        .connect("n1", "n2")
+        .build()
+    )
+    assert study_graph["researchStudy"] == "parameters"
+    assert validate_flow_graph(study_graph) == []
 
     # Rejects self-loop
     bad_graph = {
@@ -979,3 +995,35 @@ async def test_close_position_rejects_invalid_close_fraction_before_network() ->
                 },
             )
         assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_studio_pm_registry_sync_and_async_are_public() -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json={"ok": True, "pairs": []})
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json={"ok": True, "pairs": []})
+
+    with DefianceClient(
+        wallet_session="private", transport=httpx.MockTransport(handler)
+    ) as client:
+        assert client.studio.pm_registry(category="crypto", venue="kalshi", limit=15)["ok"] is True
+        assert client.studio.pm_registry()["ok"] is True
+
+    async with AsyncDefianceClient(
+        wallet_session="private", transport=httpx.MockTransport(async_handler)
+    ) as aclient:
+        assert (
+            await aclient.studio.pm_registry(category="macro", venue="polymarket", limit=20)
+        )["ok"] is True
+
+    assert seen == [
+        ("https://defiance.so/api/dee/pm-registry/?category=crypto&venue=kalshi&limit=15", None),
+        ("https://defiance.so/api/dee/pm-registry/", None),
+        ("https://defiance.so/api/dee/pm-registry/?category=macro&venue=polymarket&limit=20", None),
+    ]

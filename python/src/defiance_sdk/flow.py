@@ -28,6 +28,7 @@ FLOW_CATALOG_NODES: tuple[FlowCatalogDescriptor, ...] = (
     FlowCatalogDescriptor("data-btc-cvd", "data", "BTC Futures CVD + OI", "Orderflow delta & open interest"),
     FlowCatalogDescriptor("data-btc-book", "data", "BTC L2 Order Book", "Top-20 depth, spread & L5 OFI"),
     FlowCatalogDescriptor("data-eth-funding", "data", "Perp Funding Rate", "Historic perpetual funding & carry"),
+    FlowCatalogDescriptor("data-flow-feed", "data", "Flows", "Stablecoin mints, exchange net flows, Coinbase spot flow, OI & liquidations"),
     FlowCatalogDescriptor("data-macro-us10y", "data", "US10Y Yield Close", "16:00 ET Treasury close -> next UTC"),
     FlowCatalogDescriptor("data-polymarket", "data", "Polymarket CLOB", "Live Gamma + CLOB binary YES/NO tape & 2-sided MM"),
     FlowCatalogDescriptor("data-defiance-mindshare", "data", "Defiance Mindshare", "818-account CT, Tech/AI & PM attention share"),
@@ -36,6 +37,7 @@ FLOW_CATALOG_NODES: tuple[FlowCatalogDescriptor, ...] = (
     FlowCatalogDescriptor("data-memecoin-callouts", "data", "Memecoin Callouts", "Copy or fade Fomo, Pump.fun wallets & X callers"),
     FlowCatalogDescriptor("data-google-trends", "data", "Google Trends", "Topic search interest (0-100) & breakout spikes"),
     FlowCatalogDescriptor("data-solana-launches", "data", "Solana Launches", "14d Solana launchpad universe with bundle/dev/insider telemetry"),
+    FlowCatalogDescriptor("data-meteora-dlmm", "data", "Meteora LP Pools", "DLMM and DAMM v2 pool prices, LP fees and liquidity"),
     FlowCatalogDescriptor("data-merge", "data", "Merge Data", "Causally join candles, funding & alt streams"),
     FlowCatalogDescriptor("model-as-quoter", "model", "Quoting & MM Model", "Avellaneda-Stoikov, GLFT, FV2 Microprice, Toxicity-Guarded"),
     FlowCatalogDescriptor("model-regression", "model", "Statistical & Quant ML", "Ridge, OLS, Logistic, EMOS, Kalman, GARCH, Hawkes, OU, Kelly"),
@@ -126,11 +128,16 @@ class FlowBuilder:
         self._id = graph_id
         self._name = name
         self._version = version
+        self._research_study: Literal["parameters"] | None = None
         self._home_market: str | None = None
         self._markets: list[dict[str, Any]] = []
         self._references: list[dict[str, Any]] = []
         self._nodes: list[dict[str, Any]] = []
         self._edges: list[dict[str, Any]] = []
+
+    def research_study(self, kind: Literal["parameters"] = "parameters") -> FlowBuilder:
+        self._research_study = kind
+        return self
 
     def market(self, asset: str, *, can_trade: bool = True) -> FlowBuilder:
         upper = asset.strip().upper()
@@ -196,6 +203,8 @@ class FlowBuilder:
             "nodes": copy.deepcopy(self._nodes),
             "edges": copy.deepcopy(self._edges),
         }
+        if self._research_study is not None:
+            graph["researchStudy"] = self._research_study
         if self._home_market is not None:
             graph["homeMarket"] = self._home_market
         if self._markets:
