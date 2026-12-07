@@ -56,6 +56,7 @@ from .flow import (
     validate_flow_graph,
 )
 from .routes import ROUTES
+from .strategies import AsyncStrategiesClient, StrategiesClient
 from .signing import (
     AsyncWalletSessionManager,
     WalletSessionManager,
@@ -103,6 +104,8 @@ __all__ = [
     "AsyncStudioClient",
     "DeeClient",
     "AsyncDeeClient",
+    "StrategiesClient",
+    "AsyncStrategiesClient",
     "DeeMarket",
     "DEE_VIEWS_MARKET",
     "core_plan",

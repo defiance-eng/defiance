@@ -69,7 +69,22 @@ with DefianceClient() as client:
 
 `client.studio.run_backtest({"prompt": ...})` runs the same loop in one call: it starts the job, polls while it is queued and returns the last job it read.
 
+Studio matches a prompt by keyword to one of four fixed rule families and runs that; `job["result"]["report"]["rule"]` states what was tested. For any other strategy, send a FlowGraph.
+
 For a structured FlowGraph, construct it with `FlowBuilder` and send `{"id": job_id, "flow": graph}` instead of `prompt`. Quant research chat uses a separate protocol: start with `POST /api/dee/studio-chat/` (or `client.stream_studio_chat(body)` to handle both immediate SSE and buffered JSON job responses), then poll the server-issued `jobId` with `client.studio.get_research(job_id)`.
+
+## Saved strategies
+
+`client.strategies` works in the account's strategy workspace (`create_draft`, `chat_edit`, `run_backtest`, `replay_status`, `wait_for_replay`, `compare_versions`, `report_html`) and keeps finished backtests (`save_tested`, `list_tested`, `read_tested`, `delete_tested`), sync and async. It needs a wallet session.
+
+```python
+strategy = client.strategies.create_draft("Buy ETH after a 6% drop in daily closes and hold for 5 days.")["strategy"]
+client.strategies.run_backtest(strategy_id=strategy["id"], prompt="Backtest the last year")
+replay = client.strategies.wait_for_replay(strategy["id"], strategy["activeVersion"])
+print(replay["status"], replay.get("report") or replay.get("detail"))
+```
+
+The replay behind saved strategies runs dip rules on daily closes; for any other rule it ends `done` without a report and `detail` says why. Backtest other strategies as a FlowGraph with `client.studio.run_backtest({"flow": flow})`. A prompt containing "publish" publishes a marketplace listing.
 
 ## Talk to Dee
 

@@ -22,6 +22,7 @@ import httpx
 from .dee import AsyncDeeClient, DeeClient
 from .errors import DefianceApiError
 from .routes import ROUTES
+from .strategies import AsyncStrategiesClient, StrategiesClient
 from .streams import SseEvent, StudioChatChunk, aiter_sse_bytes, iter_sse_bytes
 
 CORE_URL = "https://api.defiance.so"
@@ -626,6 +627,7 @@ class DefianceClient:
         self.core = EndpointClient(self, "core")
         self.studio = StudioClient(self, "studio")
         self.dee = DeeClient(self)
+        self.strategies = StrategiesClient(self)
         self.markets = _MarketsHelper(self.core)
         self.auth = _AuthHelper(self.core)
 
@@ -1061,6 +1063,7 @@ class AsyncDefianceClient:
         self.core = AsyncEndpointClient(self, "core")
         self.studio = AsyncStudioClient(self, "studio")
         self.dee = AsyncDeeClient(self)
+        self.strategies = AsyncStrategiesClient(self)
         self.markets = _AsyncMarketsHelper(self.core)
         self.auth = _AsyncAuthHelper(self.core)
 

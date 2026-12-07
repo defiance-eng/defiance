@@ -2,6 +2,24 @@ export { CORE_URL, STUDIO_URL, DefianceApiError, DefianceClient, EndpointClient,
 export type { ClientOptions, RunBacktestBody, TokenSource, WalletChallenge, WalletSession } from "./client.js";
 export { DeeClient, DEE_VIEWS_MARKET, corePlan } from "./dee.js";
 export type { DeeChatInput, DeeChatReply, DeeChatTurn, DeeCommandInput, DeeCommandResult, DeeMarket, DeePlan } from "./dee.js";
+export { StrategiesClient } from "./strategies.js";
+export type {
+  StrategyChatEditInput,
+  StrategyCompareOptions,
+  StrategyCompareResult,
+  StrategyDraftResult,
+  StrategyEditResult,
+  StrategyReplayStatusResult,
+  StrategyReplayWaitOptions,
+  StrategyRunBacktestInput,
+  StrategyShelf,
+  StrategyWorkspace,
+  TestedDeleteResult,
+  TestedListResult,
+  TestedReadResult,
+  TestedSaveInput,
+  TestedSaveResult,
+} from "./strategies.js";
 export type { paths as CorePaths, components as CoreComponents, operations as CoreOperations } from "./generated/core.js";
 export type { paths as StudioPaths, components as StudioComponents, operations as StudioOperations } from "./generated/studio.js";
 export * from "./contracts.js";

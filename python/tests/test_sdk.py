@@ -1347,3 +1347,149 @@ async def test_studio_run_backtest_sync_and_async(monkeypatch: pytest.MonkeyPatc
         adone = await aclient.studio.run_backtest({"prompt": "Async ETH"}, timeout=10, poll=1.5)
         assert adone["status"] == "done"
         assert sleeps == [1.5]
+
+
+@pytest.mark.asyncio
+async def test_strategies_client_sync_and_async(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    async def fake_async_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("defiance_sdk.strategies.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("defiance_sdk.strategies.time.sleep", fake_sleep)
+    monkeypatch.setattr("defiance_sdk.strategies.asyncio.sleep", fake_async_sleep)
+
+    recorded: list[tuple[str, str, str | None, Any]] = []
+    replay_polls = [0]
+    root_id = "9b2f5a10-2e1c-4d3a-9e81-112233445566"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        recorded.append(
+            (
+                request.method,
+                request.url.path + (f"?{request.url.query.decode()}" if request.url.query else ""),
+                request.headers.get("accept"),
+                body,
+            )
+        )
+        if request.url.path == "/api/dee/strategies/report/":
+            return httpx.Response(200, text="<html>Report</html>", headers={"content-type": "text/html; charset=utf-8"})
+        if request.url.path == "/api/dee/tested/":
+            action = body["action"]
+            if action == "save":
+                return httpx.Response(200, json={"version": {"jobId": body["jobId"], "strategyId": body.get("strategyId", body["jobId"])}})
+            if action == "list":
+                return httpx.Response(200, json={"strategies": [], "next": None})
+            if action == "read":
+                return httpx.Response(200, json={"strategy": {"id": body["strategyId"], "history": []}})
+            return httpx.Response(200, json={"ok": True, "id": body["strategyId"]})
+        if body and body.get("action") == "create_draft":
+            return httpx.Response(201, json={"strategy": {"id": "strat-1"}, "strategies": [], "marketplace": []})
+        if body and body.get("action") == "strategy_replay_status":
+            replay_polls[0] += 1
+            if replay_polls[0] == 1:
+                return httpx.Response(200, json={"status": "queued"})
+            return httpx.Response(200, json={"status": "done", "version": body["version"], "jobId": JOB_UUID, "report": {}})
+        if body and body.get("action") == "compare_versions":
+            return httpx.Response(200, json={"left": {"version": "v1"}, "right": {"version": "v2"}, "diff": []})
+        return httpx.Response(200, json={"strategies": [], "marketplace": []})
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        return handler(request)
+
+    with DefianceClient(wallet_session="0xtok", transport=httpx.MockTransport(handler)) as client:
+        assert client.strategies.workspace()["strategies"] == []
+        client.strategies.shelf()
+        assert client.strategies.create_draft("Buy SOL dips")["strategy"]["id"] == "strat-1"
+        client.strategies.chat_edit(
+            "strat-1",
+            "Tighten stop",
+            ai_provider="anthropic",
+            ai_model="claude-haiku-5-5",
+            cost_bps=12,
+            request_replay=True,
+        )
+        client.strategies.run_backtest("strat-1", prompt="Run 7d", cost_bps=10)
+        assert client.strategies.wait_for_replay("strat-1", "v2", timeout=10, poll=0.1)["status"] == "done"
+        assert sleeps == [0.25]
+        client.strategies.compare_versions("strat-1")
+        client.strategies.compare_versions("strat-1", left_version="v1", right_version="v3")
+        assert client.strategies.report_html("strat-1-v2") == "<html>Report</html>"
+        assert client.strategies.save_tested(JOB_UUID, strategy_id=root_id, name="v2")["version"]["strategyId"] == root_id
+        assert client.strategies.list_tested() == {"strategies": [], "next": None}
+        client.strategies.list_tested(after=0)
+        assert client.strategies.read_tested(root_id)["strategy"]["id"] == root_id
+        assert client.strategies.delete_tested(root_id) == {"ok": True, "id": root_id}
+
+        for bad_id in ("", "../bad", "bad id", "a" * 121):
+            with pytest.raises(ValueError, match="report id"):
+                client.strategies.report_html(bad_id)
+        for bad_after in (-1, True):
+            with pytest.raises(ValueError, match="non-negative integer"):
+                client.strategies.list_tested(after=bad_after)  # type: ignore[arg-type]
+
+    assert recorded[0][:2] == ("GET", "/api/dee/strategies/")
+    assert recorded[1][:2] == ("GET", "/api/dee/strategies/?view=shelf")
+    assert recorded[2][3] == {"action": "create_draft", "prompt": "Buy SOL dips"}
+    assert recorded[3][3] == {
+        "action": "chat_edit",
+        "strategyId": "strat-1",
+        "prompt": "Tighten stop",
+        "aiProvider": "anthropic",
+        "aiModel": "claude-haiku-5-5",
+        "costBps": 12,
+        "requestReplay": True,
+    }
+    assert recorded[4][3] == {"action": "run_backtest", "strategyId": "strat-1", "prompt": "Run 7d", "costBps": 10}
+    assert recorded[5][3] == {"action": "strategy_replay_status", "strategyId": "strat-1", "version": "v2"}
+    assert recorded[7][3] == {"action": "compare_versions", "strategyId": "strat-1"}
+    assert recorded[8][3] == {"action": "compare_versions", "strategyId": "strat-1", "leftVersion": "v1", "rightVersion": "v3"}
+    assert recorded[9][:3] == ("GET", "/api/dee/strategies/report/?id=strat-1-v2", "text/html")
+    assert recorded[10][3] == {"action": "save", "jobId": JOB_UUID, "strategyId": root_id, "name": "v2"}
+    assert recorded[11][3] == {"action": "list"}
+    assert recorded[12][3] == {"action": "list", "after": 0}
+    assert recorded[13][3] == {"action": "read", "strategyId": root_id}
+    assert recorded[14][3] == {"action": "delete", "strategyId": root_id}
+
+    replay_polls[0] = 0
+    sleeps.clear()
+    async with AsyncDefianceClient(
+        wallet_session="0xtok", transport=httpx.MockTransport(async_handler)
+    ) as aclient:
+        assert (await aclient.strategies.create_draft("Async draft"))["strategy"]["id"] == "strat-1"
+        assert (await aclient.strategies.wait_for_replay("strat-1", "v1", timeout=5, poll=1.5))["status"] == "done"
+        assert sleeps == [1.5]
+        assert await aclient.strategies.report_html("strat-1") == "<html>Report</html>"
+        assert (await aclient.strategies.delete_tested(root_id))["ok"] is True
+
+
+def test_strategies_wait_for_replay_retries_a_just_queued_replay_that_reads_as_missing() -> None:
+    reads = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return httpx.Response(404, json={})
+        if reads["n"] == 2:
+            return httpx.Response(200, json={"status": "queued"})
+        return httpx.Response(200, json={"status": "done", "report": {"return_pct": 1}, "version": "v1", "jobId": "job"})
+
+    with DefianceClient(wallet_session="0x" + "ab" * 32, transport=httpx.MockTransport(handler)) as client:
+        done = client.strategies.wait_for_replay("draft-1", "v1", poll=0.25)
+    assert done["status"] == "done"
+    assert reads["n"] == 3
+
+    with DefianceClient(
+        wallet_session="0x" + "ab" * 32, transport=httpx.MockTransport(lambda request: httpx.Response(404, json={}))
+    ) as client:
+        with pytest.raises(DefianceApiError) as refused:
+            client.strategies.wait_for_replay("draft-1", "v9", poll=0.25, timeout=0.6)
+    assert refused.value.status == 404

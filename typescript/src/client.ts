@@ -3,6 +3,7 @@ import type { paths as CorePaths } from "./generated/core.js";
 import type { paths as StudioPaths, components as StudioModels } from "./generated/studio.js";
 import { routes } from "./generated/routes.js";
 import { DeeClient } from "./dee.js";
+import { StrategiesClient } from "./strategies.js";
 
 export const CORE_URL = "https://api.defiance.so";
 export const STUDIO_URL = "https://defiance.so";
@@ -314,12 +315,15 @@ export class DefianceClient {
   readonly studio: StudioClient;
   /** Dee, the autotrade agent: state and runs, chat, and plan replay. */
   readonly dee: DeeClient;
+  /** Saved Studio strategies: drafts, chat edits, versioned backtests, tested storage, and HTML reports. */
+  readonly strategies: StrategiesClient;
 
   constructor(options: ClientOptions = {}) {
     const transport = new Transport({ ...options });
     this.core = new EndpointClient(transport, "core");
     this.studio = new StudioClient(transport, "studio");
     this.dee = new DeeClient(this.core, this.studio);
+    this.strategies = new StrategiesClient(this.studio);
   }
 
   readonly markets = {

@@ -58,6 +58,8 @@ else console.error("Backtest failed", job.result?.reply);
 
 For a saved flow, send `{ id, flow }` in place of the prompt. `client.studio.runBacktest({ prompt })` runs the same loop in one call: it starts the job, polls while it is queued and returns the last job it read.
 
+Studio matches a prompt by keyword to one of four fixed rule families and runs that; `job.result.report.rule` states what was tested. For any other strategy, send a FlowGraph.
+
 ## Read a Studio research chat
 
 `streamStudioChat` yields events when Studio streams the response. A buffered host returns a JSON job. Call the job's `poll()` to read its current status. Each poll uses the original signed job ID and the guest cookie or wallet session from the start request.
@@ -74,6 +76,19 @@ for await (const part of streamStudioChat({ client, prompt: "Compare two BTC mom
 ```
 
 Call `poll()` again for later updates. It also works when you omit `client`. If you supply a client, you can call `client.studio.getResearch(jobId)` with the signed ID from the start response.
+
+## Saved strategies
+
+`client.strategies` works in the account's strategy workspace (`createDraft`, `chatEdit`, `runBacktest`, `replayStatus`, `waitForReplay`, `compareVersions`, `reportHtml`) and keeps finished backtests (`saveTested`, `listTested`, `readTested`, `deleteTested`). It needs a wallet session.
+
+```ts
+const { strategy } = await client.strategies.createDraft("Buy ETH after a 6% drop in daily closes and hold for 5 days.");
+await client.strategies.runBacktest({ strategyId: strategy.id, prompt: "Backtest the last year" });
+const replay = await client.strategies.waitForReplay(strategy.id, strategy.activeVersion);
+console.log(replay.status, replay.report ?? replay.detail);
+```
+
+The replay behind saved strategies runs dip rules on daily closes; for any other rule it ends `done` without a report and `detail` says why. Backtest other strategies as a FlowGraph with `client.studio.runBacktest({ flow })`. A prompt containing "publish" publishes a marketplace listing.
 
 ## Talk to Dee
 

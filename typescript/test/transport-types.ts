@@ -9,6 +9,12 @@ async function check() {
   refs.next;
   const registry = await client.studio.pmRegistry({ category: "crypto", venue: "kalshi", limit: 10 });
   registry.pairs;
+  const draft = await client.strategies.createDraft("Buy SOL dips");
+  draft.strategy;
+  const html: string = await client.strategies.reportHtml("strat-1-v1");
+  void html;
+  const testedList = await client.strategies.listTested(0);
+  testedList.next;
   await client.studio.request("GET", "/api/dee/alt-feed/", { query: { kind: "flows", feed: "exchange_flows", scope: "btc" } });
   const run = await client.studio.backtest({ id: crypto.randomUUID(), prompt: "Backtest BTC" });
   run.result?.report?.data_hash;
