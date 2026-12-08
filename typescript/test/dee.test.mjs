@@ -70,6 +70,16 @@ test("dee.chat sends Dee the account's state and the markets it may trade", asyn
   await client.dee.chat({ text: "And Ethereum?" });
   assert.deepEqual(upstream.requests.slice(before).map(r => r.path).sort(), ["/api/dee/chat/", "/v1/dee"]);
 
+  // The list a caller gets is its own: changing it changes neither the kept list nor the shared market.
+  const mine = await client.dee.markets();
+  mine.pop();
+  delete mine[3].maxLeverage;
+  mine[2].name = "changed";
+  const again = await client.dee.markets();
+  assert.equal(again.length, 6);
+  assert.equal(again[3].maxLeverage, 100);
+  assert.equal(DEE_VIEWS_MARKET.name, "New posts");
+
   // A caller can supply its own context; then nothing else is read.
   const own = upstream.requests.length;
   await client.dee.chat({ text: "hello", state: null, markets: [DEE_VIEWS_MARKET], available: "1000000" });
@@ -103,6 +113,8 @@ test("dee.replay and a start command send the plan in the form the venue accepts
   assert.deepEqual(upstream.requests.at(-1).body, { id: "cmd-2", kind: "resize", size: { min: "1000000", max: "2000000" } });
   await client.dee.command({ id: "cmd-3", kind: "remember", note: { text: "Never short" } });
   assert.deepEqual(upstream.requests.at(-1).body, { id: "cmd-3", kind: "remember", note: { source: "person", text: "Never short" } });
+  await client.dee.command({ id: "cmd-3b", kind: "remember", note: { text: "Never short", source: undefined } });
+  assert.equal(upstream.requests.at(-1).body.note.source, "person");
   await client.dee.command({ id: "cmd-4", kind: "forget", note: { id: "note-1" } });
   assert.deepEqual(upstream.requests.at(-1).body, { id: "cmd-4", kind: "forget", note: { id: "note-1" } });
 });

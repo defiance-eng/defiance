@@ -72,6 +72,11 @@ const INDEX_BATCH = 16;
 const CATALOGUE_PAGES = 5;
 const UINT18 = /^\d{1,18}$/;
 
+/** A market's attention share as a sortable number; anything that is not a finite number sorts last. */
+function share(market: Record<string, unknown>): number {
+  return typeof market.share === "number" && Number.isFinite(market.share) ? market.share : 0;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -119,7 +124,7 @@ export class DeeClient {
    * the list is kept for a minute.
    */
   async markets(signal?: AbortSignal): Promise<DeeMarket[]> {
-    if (this.cached && Date.now() - this.cached.at < MARKETS_TTL_MS) return this.cached.markets;
+    if (this.cached && Date.now() - this.cached.at < MARKETS_TTL_MS) return this.cached.markets.map((market) => ({ ...market }));
     const [board, products] = await Promise.all([
       this.core.request("GET", "/v1/games/mindshare/attention", { signal }),
       this.forwardProducts(signal),
@@ -131,7 +136,7 @@ export class DeeClient {
       const buyable = boardMarkets
         .map(record)
         .filter((m): m is Record<string, unknown> => m !== null && m.kind === "attention-linear-daily-v1" && m.buyable === true)
-        .sort((a, b) => (Number(b.share) || 0) - (Number(a.share) || 0));
+        .sort((a, b) => share(b) - share(a));
       for (const market of buyable) {
         const topic = Array.isArray(market.topics) ? record(market.topics[0]) : null;
         const name = [market.displayName, topic?.name, market.a].find((n): n is string => typeof n === "string" && n !== "");
@@ -156,20 +161,21 @@ export class DeeClient {
           product: item.product,
           marketId: item.id,
           name: item.name,
-          ...(typeof item.maxLeverage === "number" ? { maxLeverage: item.maxLeverage } : {}),
+          ...(typeof item.maxLeverage === "number" && Number.isFinite(item.maxLeverage) ? { maxLeverage: item.maxLeverage } : {}),
         });
       }
     }
 
     const markets = [
       ...mindshare.slice(0, 2),
-      DEE_VIEWS_MARKET,
+      { ...DEE_VIEWS_MARKET },
       ...compute.slice(0, 1),
       ...mindshare.slice(2),
       ...compute.slice(1),
     ].slice(0, MAX_MARKETS);
     this.cached = { at: Date.now(), markets };
-    return markets;
+    // Callers get their own copies: changing one must not change the kept list.
+    return markets.map((market) => ({ ...market }));
   }
 
   private async forwardProducts(signal?: AbortSignal): Promise<string[]> {
@@ -220,7 +226,7 @@ export class DeeClient {
       command.kind === "start"
         ? { id, kind: command.kind, plan: corePlan(command.plan) }
         : command.kind === "remember"
-          ? { id, kind: command.kind, note: { source: "person", ...command.note } }
+          ? { id, kind: command.kind, note: { ...command.note, source: command.note.source ?? "person" } }
           : { ...command, id }
     ) as CoreSchema["DeeCommand"];
     return (await this.core.request("POST", "/v1/dee/commands", { body, signal })) as unknown as DeeCommandResult;
