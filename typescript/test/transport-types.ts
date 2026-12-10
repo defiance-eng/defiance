@@ -45,3 +45,9 @@ async function check() {
   await client.markets.list({ limit: false });
 }
 void check;
+
+// liveActionBody keeps the action's own type, so its result can be sent as a strategy action.
+import { liveActionBody } from "../src/index.js";
+const cancel = liveActionBody({ action: "cancel_live", venue: "lighter", instrument: "ETH", orderId: "7" });
+const cancelVenue: "hyperliquid" | "lighter" | "polymarket" = cancel.venue;
+void cancelVenue;

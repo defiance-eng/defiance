@@ -56,7 +56,7 @@ export function checkLiveAction(params: LiveActionParams): string[] {
 }
 
 /** The fields to send for a preview. Throws a RangeError naming every problem. */
-export function liveActionBody(params: LiveActionParams): Record<string, unknown> {
+export function liveActionBody<T extends LiveActionParams>(params: T): T {
   const problems = checkLiveAction(params);
   if (problems.length) throw new RangeError(`Invalid ${params.action}: ${problems.join("; ")}`);
   return { ...params };
