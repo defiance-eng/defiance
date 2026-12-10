@@ -74,9 +74,14 @@ CUSTOM_MODEL_ALLOWED_FUNCTIONS: tuple[str, ...] = (
 )
 
 
-def validate_flow_graph(graph: dict[str, Any]) -> list[str]:
-    """Validate basic structural invariants of a Defiance Studio FlowGraph dict."""
+def validate_flow_graph(graph: dict[str, Any], *, check_node_types: bool = False) -> list[str]:
+    """Validate basic structural invariants of a Defiance Studio FlowGraph dict.
+
+    ``check_node_types`` also reports node types missing from FLOW_CATALOG_NODES. It is off by default: Studio may
+    know newer types than this SDK, so an unknown type is worth a look, not proof that Studio will refuse it.
+    """
     errors: list[str] = []
+    known = {d.type for d in FLOW_CATALOG_NODES} if check_node_types else None
     if not str(graph.get("id", "")).strip():
         errors.append("graph.id is required")
     if not str(graph.get("name", "")).strip():
@@ -102,8 +107,11 @@ def validate_flow_graph(graph: dict[str, Any]) -> list[str]:
             errors.append(f"duplicate node id: {nid}")
         else:
             node_ids.add(nid)
-        if not str(node.get("type", "")).strip():
+        ntype = str(node.get("type", "")).strip()
+        if not ntype:
             errors.append(f"node {nid or '<unnamed>'} requires a type")
+        elif known is not None and ntype not in known:
+            errors.append(f"node {nid or '<unnamed>'} has a type not in the flow catalog: {ntype}")
 
     for edge in edges:
         if not isinstance(edge, dict):
@@ -119,6 +127,24 @@ def validate_flow_graph(graph: dict[str, Any]) -> list[str]:
         if src and src == dst:
             errors.append(f"edge {eid} cannot form a self-loop on {src}")
     return errors
+
+
+def without_template_id(graph: dict[str, Any]) -> dict[str, Any]:
+    """A deep copy without ``templateId``.
+
+    While it is set, Studio may answer a backtest of some published templates with the template's stored report and
+    ignore every change to the graph; without it, Studio replays the graph as written.
+    """
+    out = copy.deepcopy(graph)
+    out.pop("templateId", None)
+    return out
+
+
+def is_stored_template_report(flow: dict[str, Any], report: dict[str, Any] | None) -> bool:
+    """True when a report is the flow's template's stored report (engine ``<templateId>`` or ``<templateId>-v…``)."""
+    template_id = str(flow.get("templateId") or "").strip()
+    engine = (report or {}).get("engine_version")
+    return bool(template_id) and isinstance(engine, str) and (engine == template_id or engine.startswith(f"{template_id}-v"))
 
 
 class FlowBuilder:

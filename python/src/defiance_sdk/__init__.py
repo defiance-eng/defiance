@@ -46,14 +46,18 @@ from .dee import (
     core_plan,
     load_dee_markets,
 )
+from .advice import error_advice, is_empty_error_body, retry_after_milliseconds
 from .errors import DefianceApiError
+from .live import check_live_action, live_action_body
 from .flow import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
     CUSTOM_MODEL_FORMULA_VARS,
     FLOW_CATALOG_NODES,
     FlowBuilder,
     FlowCatalogDescriptor,
+    is_stored_template_report,
     validate_flow_graph,
+    without_template_id,
 )
 from .routes import ROUTES
 from .strategies import AsyncStrategiesClient, StrategiesClient
@@ -167,4 +171,11 @@ __all__ = [
     "FlowCatalogDescriptor",
     "FlowBuilder",
     "validate_flow_graph",
+    "without_template_id",
+    "is_stored_template_report",
+    "error_advice",
+    "is_empty_error_body",
+    "retry_after_milliseconds",
+    "check_live_action",
+    "live_action_body",
 ]

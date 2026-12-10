@@ -60,6 +60,35 @@ For a saved flow, send `{ id, flow }` in place of the prompt. `client.studio.run
 
 Studio matches a prompt by keyword to one of four fixed rule families and runs that; `job.result.report.rule` states what was tested. For any other strategy, send a FlowGraph.
 
+### Before you trust a result
+
+- **Copies of templates.** While a flow carries `templateId`, Studio may answer with the template's stored report and ignore your edits. Send `withoutTemplateId(flow)` when you changed anything, and check `isStoredTemplateReport(flow, job.result?.report)`.
+- **Graph checks.** `validateFlowGraph(flow, { checkNodeTypes: true })` also lists node types this SDK's catalog doesn't know. Studio may know newer types, so treat that as a warning.
+- **Costs and coverage.** Set a realistic `feeBps` on each order: Hyperliquid charged 4.5 bps per fill on a test trade. Compare the report's `from` and `through` with the window you asked for, because Studio shortens it to the data it has.
+
+## Errors
+
+A refused request throws `DefianceApiError` with `status`, `body`, `retryAfter`, and:
+
+- `code` and `reason`: the reply's own explanation, which Studio sends on refusals since Dec 10, 2026. It is also in `message`.
+- `hint`: what to do when the reply doesn't say, such as an expired session, a guest allowance used up, a rate limit, or a refusal without a reason.
+- `retryAfterMs`: how long to wait, from `Retry-After`.
+
+Nothing is retried automatically. Reuse the same job, intent or preview ID when you recover.
+
+## Live actions
+
+`checkLiveAction(params)` lists what is wrong with the fields of a live action before you send it for a preview. `liveActionBody(params)` returns them, or throws a `RangeError` naming every problem. The fields people get wrong:
+
+| Action | Watch for |
+| --- | --- |
+| `execute_live` | `side` is `"buy"` or `"sell"` |
+| `close_position` | `side` is the open position, `"long"` or `"short"`; omit `closeFraction` for a full close |
+| `cancel_live` | `instrument` and `orderId` are both required; `orderId` is a string |
+| `route_agent_capital` | `amountUnits` is USDC with 6 decimals as an integer string: `parseUsdcUnits(12)` gives `"12000000"` |
+
+Studio still previews every action, and the account holder approves the preview before anything moves.
+
 ## Read a Studio research chat
 
 `streamStudioChat` yields events when Studio streams the response. A buffered host returns a JSON job. Call the job's `poll()` to read its current status. Each poll uses the original signed job ID and the guest cookie or wallet session from the start request.
