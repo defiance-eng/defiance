@@ -37,7 +37,7 @@ export function errorAdvice(status: number, body: unknown, retryAfter: string | 
       ? "The guest allowance for this Studio research feature is used up. Use a wallet session to continue."
       : "This request needs a valid wallet session. It is missing, expired (sessions last 7 days) or was opened for a different origin.";
   } else if (status === 429) {
-    hint = code === "daily_limit"
+    hint = code === "daily_limit" || code === "daily_budget_exceeded"
       ? "The daily limit is used up; it resets at 00:00 UTC."
       : `Rate limited. Wait ${wait} before retrying, and space out further calls; guests have lower limits than a wallet session.`;
   } else if (isEmptyErrorBody(body)) {

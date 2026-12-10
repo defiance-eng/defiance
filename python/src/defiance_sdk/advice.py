@@ -45,7 +45,7 @@ def error_advice(status: int, body: Any, retry_after: str | None) -> dict[str, A
                 if code == "ai_sign_in" else
                 "This request needs a valid wallet session. It is missing, expired (sessions last 7 days) or was opened for a different origin.")
     elif status == 429:
-        hint = ("The daily limit is used up; it resets at 00:00 UTC." if code == "daily_limit" else
+        hint = ("The daily limit is used up; it resets at 00:00 UTC." if code in ("daily_limit", "daily_budget_exceeded") else
                 f"Rate limited. Wait {wait} before retrying, and space out further calls; guests have lower limits than a wallet session.")
     elif is_empty_error_body(body):
         if status in (502, 503, 504):

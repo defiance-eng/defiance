@@ -84,7 +84,7 @@ Nothing is retried automatically. Reuse the same job, intent or preview ID when 
 | --- | --- |
 | `execute_live` | `side` is `"buy"` or `"sell"` |
 | `close_position` | `side` is the open position, `"long"` or `"short"`; omit `closeFraction` for a full close |
-| `cancel_live` | `orderId` is a string |
+| `cancel_live` | `instrument` and `orderId` are both required; `orderId` is a string |
 | `route_agent_capital` | `amountUnits` is USDC with 6 decimals as an integer string: `parseUsdcUnits(12)` gives `"12000000"` |
 
 Studio still previews every action, and the account holder approves the preview before anything moves.

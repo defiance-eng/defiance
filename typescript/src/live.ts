@@ -1,5 +1,3 @@
-import { parseUsdcUnits } from "./contracts.js";
-
 /**
  * Fields for the live Studio actions people get wrong most often. Studio previews each action, and the person must
  * approve the preview before anything moves; these checks only catch a malformed request before it is sent.
@@ -12,7 +10,7 @@ export type LiveActionParams =
   /** `side` is the open position's direction, not the order's. Omit `closeFraction` for a full close. */
   | { action: "close_position"; venue: Exclude<LiveVenue, "defiance">; instrument: string; side: "long" | "short";
       notionalUsd: number; closeFraction?: number }
-  | { action: "cancel_live"; venue: Exclude<LiveVenue, "defiance">; instrument?: string; orderId: string }
+  | { action: "cancel_live"; venue: Exclude<LiveVenue, "defiance">; instrument: string; orderId: string }
   /** `amountUnits` is USDC with 6 decimals as an integer string; build it with `parseUsdcUnits(12)` → "12000000". */
   | { action: "route_agent_capital"; venue: Exclude<LiveVenue, "defiance">; amountUnits: string };
 
@@ -43,6 +41,7 @@ export function checkLiveAction(params: LiveActionParams): string[] {
       break;
     case "cancel_live":
       need(venues.has(String(p.venue)), "venue must be hyperliquid, lighter or polymarket");
+      need(text("instrument"), "instrument is required: the venue finds the order's market by it");
       need(text("orderId"), "orderId must be a string; write numeric order IDs as strings");
       break;
     case "route_agent_capital":

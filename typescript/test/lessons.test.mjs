@@ -17,6 +17,7 @@ test("errors carry a hint, the wait and the server's own reason", async () => {
 
   const daily = await fail(reply(429, { code: "daily_limit", message: "Daily backtest limit reached." }), config);
   assert.match(daily.hint, /resets at 00:00 UTC/);
+  assert.match((await fail(reply(429, { code: "daily_budget_exceeded" }), config)).hint, /00:00 UTC/);
   assert.equal(daily.code, "daily_limit");
   assert.match(daily.message, /HTTP 429\): Daily backtest limit reached\./);
 
@@ -57,11 +58,12 @@ test("live actions: the fields people get wrong are caught before sending", () =
   assert.deepEqual(checkLiveAction({ action: "execute_live", venue: "hyperliquid", instrument: "BTC", side: "buy", notionalUsd: 10.5 }), []);
   assert.match(checkLiveAction({ action: "close_position", venue: "hyperliquid", instrument: "BTC", side: "sell", notionalUsd: 10 }).join(), /'long' or 'short', not 'buy' or 'sell'/);
   assert.match(checkLiveAction({ action: "close_position", venue: "defiance", instrument: "BTC", side: "long", notionalUsd: 10 }).join(), /close from their run/);
-  assert.match(checkLiveAction({ action: "cancel_live", venue: "hyperliquid", orderId: 631068621852 }).join(), /orderId must be a string/);
+  assert.match(checkLiveAction({ action: "cancel_live", venue: "hyperliquid", instrument: "BTC", orderId: 631068621852 }).join(), /orderId must be a string/);
+  assert.match(checkLiveAction({ action: "cancel_live", venue: "hyperliquid", orderId: "7" }).join(), /instrument is required/);
   assert.deepEqual(checkLiveAction({ action: "route_agent_capital", venue: "hyperliquid", amountUnits: parseUsdcUnits(12) }), []);
   for (const amountUnits of ["12", "12.00", "999999", 12000000])
     assert.match(checkLiveAction({ action: "route_agent_capital", venue: "hyperliquid", amountUnits }).join(), /6 decimals/);
   assert.throws(() => liveActionBody({ action: "execute_live", venue: "kraken", instrument: "", side: "long", notionalUsd: -1 }),
     e => e instanceof RangeError && (e.message.match(/;/g) ?? []).length === 3);
-  assert.deepEqual(liveActionBody({ action: "cancel_live", venue: "lighter", orderId: "7" }), { action: "cancel_live", venue: "lighter", orderId: "7" });
+  assert.deepEqual(liveActionBody({ action: "cancel_live", venue: "lighter", instrument: "ETH", orderId: "7" }), { action: "cancel_live", venue: "lighter", instrument: "ETH", orderId: "7" });
 });

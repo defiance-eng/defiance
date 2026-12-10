@@ -45,6 +45,7 @@ def check_live_action(params: dict[str, Any]) -> list[str]:
         need(fraction is None or (_positive(fraction) and 0.1 <= fraction <= 1), "closeFraction must be from 0.1 to 1; omit it for a full close")
     elif action == "cancel_live":
         need(p.get("venue") in _VENUES, "venue must be hyperliquid, lighter or polymarket")
+        need(_text(p, "instrument"), "instrument is required: the venue finds the order's market by it")
         need(_text(p, "orderId"), "orderId must be a string; write numeric order IDs as strings")
     elif action == "route_agent_capital":
         need(p.get("venue") in _VENUES, "venue must be hyperliquid, lighter or polymarket")

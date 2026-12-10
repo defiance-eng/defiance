@@ -34,6 +34,7 @@ def test_errors_carry_a_hint_the_wait_and_the_reason():
     daily = _fail(429, {"code": "daily_limit", "message": "Daily backtest limit reached."})
     assert "00:00 UTC" in daily.hint and daily.code == "daily_limit"
     assert str(daily).endswith("HTTP 429): Daily backtest limit reached.")
+    assert "00:00 UTC" in _fail(429, {"code": "daily_budget_exceeded"}).hint
     assert "guest allowance" in _fail(401, {"code": "ai_sign_in"}).hint
     assert "expired" in _fail(401, {"error": "unauthorized"}).hint
     assert "flow catalog" in _fail(400, {}).hint
@@ -66,7 +67,8 @@ def test_flow_checks_and_the_template_trap():
 def test_live_fields_people_get_wrong():
     assert check_live_action({"action": "execute_live", "venue": "hyperliquid", "instrument": "BTC", "side": "buy", "notionalUsd": 10.5}) == []
     assert "not 'buy' or 'sell'" in "".join(check_live_action({"action": "close_position", "venue": "hyperliquid", "instrument": "BTC", "side": "sell", "notionalUsd": 10}))
-    assert "must be a string" in "".join(check_live_action({"action": "cancel_live", "venue": "hyperliquid", "orderId": 631068621852}))
+    assert "must be a string" in "".join(check_live_action({"action": "cancel_live", "venue": "hyperliquid", "instrument": "BTC", "orderId": 631068621852}))
+    assert "instrument is required" in "".join(check_live_action({"action": "cancel_live", "venue": "hyperliquid", "orderId": "7"}))
     assert check_live_action({"action": "route_agent_capital", "venue": "hyperliquid", "amountUnits": parse_usdc_units(12)}) == []
     for units in ("12", "12.00", "999999", 12000000):
         assert "6 decimals" in "".join(check_live_action({"action": "route_agent_capital", "venue": "hyperliquid", "amountUnits": units}))
