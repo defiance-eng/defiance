@@ -26,3 +26,7 @@ export * from "./contracts.js";
 export * from "./flow.js";
 export * from "./signing.js";
 export * from "./streams.js";
+export { errorAdvice, isEmptyErrorBody, retryAfterMilliseconds } from "./advice.js";
+export type { ErrorAdvice } from "./advice.js";
+export { checkLiveAction, liveActionBody } from "./live.js";
+export type { LiveActionParams, LiveVenue } from "./live.js";

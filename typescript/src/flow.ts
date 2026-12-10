@@ -197,8 +197,17 @@ export class FlowBuilder {
   }
 }
 
-export function validateFlowGraph(graph: FlowGraph): string[] {
+export interface ValidateFlowGraphOptions {
+  /**
+   * Also report node types missing from FLOW_CATALOG_NODES. Off by default: Studio may know newer types than this
+   * SDK, so an unknown type is worth a look, not proof that Studio will refuse it.
+   */
+  checkNodeTypes?: boolean;
+}
+
+export function validateFlowGraph(graph: FlowGraph, options: ValidateFlowGraphOptions = {}): string[] {
   const errors: string[] = [];
+  const known = options.checkNodeTypes ? new Set(FLOW_CATALOG_NODES.map(node => node.type)) : null;
   if (!graph.id.trim()) errors.push('graph.id is required');
   if (!graph.name.trim()) errors.push('graph.name is required');
   if (!Array.isArray(graph.nodes) || graph.nodes.length === 0) {
@@ -210,6 +219,7 @@ export function validateFlowGraph(graph: FlowGraph): string[] {
     if (nodeIds.has(node.id)) errors.push(`duplicate node id: ${node.id}`);
     nodeIds.add(node.id);
     if (!node.type.trim()) errors.push(`node ${node.id} requires a type`);
+    else if (known && !known.has(node.type)) errors.push(`node ${node.id} has a type not in the flow catalog: ${node.type}`);
   }
   for (const edge of graph.edges) {
     if (!nodeIds.has(edge.from)) errors.push(`edge ${edge.id} references unknown source node ${edge.from}`);
@@ -217,4 +227,23 @@ export function validateFlowGraph(graph: FlowGraph): string[] {
     if (edge.from === edge.to) errors.push(`edge ${edge.id} cannot form a self-loop on ${edge.from}`);
   }
   return errors;
+}
+
+/**
+ * A copy without `templateId`. While it is set, Studio may answer a backtest of some published templates with the
+ * template's stored report and ignore every change to the graph; without it, Studio replays the graph as written.
+ */
+export function withoutTemplateId<T extends FlowGraph>(graph: T): Omit<T, 'templateId'> {
+  const { templateId: _templateId, ...rest } = graph;
+  return structuredClone(rest);
+}
+
+/**
+ * True when a backtest report is the stored report of the flow's template rather than a replay of the flow: the
+ * report names the template as its engine (for example "cs-vol-mom-ls-v1"), where a replay names a flow engine.
+ */
+export function isStoredTemplateReport(flow: Pick<FlowGraph, 'templateId'>, report: { engine_version?: unknown } | null | undefined): boolean {
+  const templateId = flow.templateId?.trim();
+  const engine = report?.engine_version;
+  return Boolean(templateId) && typeof engine === 'string' && (engine === templateId || engine.startsWith(`${templateId}-v`));
 }

@@ -4,6 +4,7 @@ import type { paths as StudioPaths, components as StudioModels } from "./generat
 import { routes } from "./generated/routes.js";
 import { DeeClient } from "./dee.js";
 import { StrategiesClient } from "./strategies.js";
+import { errorAdvice } from "./advice.js";
 
 export const CORE_URL = "https://api.defiance.so";
 export const STUDIO_URL = "https://defiance.so";
@@ -64,14 +65,29 @@ interface TransportOptions {
 
 /** Preserves the HTTP status, parsed JSON (or text) and Retry-After for caller-controlled recovery. */
 export class DefianceApiError extends Error {
+  /** What to do about it, when the reply itself does not say: an expired session, a used-up allowance, a rate limit. */
+  public readonly hint?: string;
+  /** Milliseconds to wait before retrying, from Retry-After. */
+  public readonly retryAfterMs?: number;
+  /** The reply's own `code` and `message`, which Studio sends on refusals since Dec 10, 2026. */
+  public readonly code?: string;
+  public readonly reason?: string;
+
   constructor(
     public readonly status: number,
     public readonly body: unknown,
     public readonly retryAfter: string | null,
     public readonly rawBody?: string,
   ) {
-    super(`Defiance request failed (HTTP ${status})`);
+    const reply = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+    const reason = [reply.message, reply.error].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    super(`Defiance request failed (HTTP ${status})${reason ? `: ${reason.slice(0, 300)}` : ""}`);
     this.name = "DefianceApiError";
+    const advice = errorAdvice(status, body, retryAfter);
+    this.hint = advice.hint;
+    this.retryAfterMs = advice.retryAfterMs;
+    if (typeof reply.code === "string") this.code = reply.code;
+    if (reason) this.reason = reason;
   }
 }
 

@@ -73,6 +73,12 @@ Studio matches a prompt by keyword to one of four fixed rule families and runs t
 
 For a structured FlowGraph, construct it with `FlowBuilder` and send `{"id": job_id, "flow": graph}` instead of `prompt`. Quant research chat uses a separate protocol: start with `POST /api/dee/studio-chat/` (or `client.stream_studio_chat(body)` to handle both immediate SSE and buffered JSON job responses), then poll the server-issued `jobId` with `client.studio.get_research(job_id)`.
 
+### Before you trust a result
+
+- **Copies of templates.** While a flow carries `templateId`, Studio may answer with the template's stored report and ignore your edits. Send `without_template_id(flow)` when you changed anything, and check `is_stored_template_report(flow, job["result"]["report"])`.
+- **Graph checks.** `validate_flow_graph(flow, check_node_types=True)` also lists node types this SDK's catalog doesn't know. Studio may know newer types, so treat that as a warning.
+- **Costs and coverage.** Set a realistic `feeBps` on each order: Hyperliquid charged 4.5 bps per fill on a test trade. Compare the report's `from` and `through` with the window you asked for, because Studio shortens it to the data it has.
+
 ## Saved strategies
 
 `client.strategies` works in the account's strategy workspace (`create_draft`, `chat_edit`, `run_backtest`, `replay_status`, `wait_for_replay`, `compare_versions`, `report_html`) and keeps finished backtests (`save_tested`, `list_tested`, `read_tested`, `delete_tested`), sync and async. It needs a wallet session.
@@ -157,11 +163,30 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Error handling & safety
+## Errors
 
-- HTTP `4xx`, `5xx`, and unexpected `3xx` responses raise `DefianceApiError` with `.status`, `.body`, and `.retry_after`.
-- Requests are never retried automatically; reuse the original intent, confirmation, or job ID when recovering.
-- When Studio returns `confirmation`, display its `summary` and `expires` to the account holder before calling `POST /api/dee/strategies/` with `action="confirm_live"` and `previewId`.
+A refused request throws `DefianceApiError` with `status`, `body`, `retry_after`, and:
+
+- `code` and `reason`: the reply's own explanation, which Studio sends on refusals since Dec 10, 2026. It is also in `str(error)`.
+- `hint`: what to do when the reply doesn't say, such as an expired session, a guest allowance used up, a rate limit, or a refusal without a reason.
+- `retry_after_ms`: how long to wait, from `Retry-After`.
+
+Nothing is retried automatically. Reuse the same job, intent or preview ID when you recover.
+
+## Live actions
+
+`check_live_action(params)` lists what is wrong with the fields of a live action before you send it for a preview. `live_action_body(params)` returns them, or throws a `ValueError` naming every problem. The fields people get wrong:
+
+| Action | Watch for |
+| --- | --- |
+| `execute_live` | `side` is `"buy"` or `"sell"` |
+| `close_position` | `side` is the open position, `"long"` or `"short"`; omit `closeFraction` for a full close |
+| `cancel_live` | `orderId` is a string |
+| `route_agent_capital` | `amountUnits` is USDC with 6 decimals as an integer string: `parse_usdc_units(12)` gives `"12000000"` |
+
+Studio still previews every action, and the account holder approves the preview before anything moves.
+
+When Studio returns `confirmation`, show its `summary` and `expires` to the account holder before calling `POST /api/dee/strategies/` with `action="confirm_live"` and `previewId`.
 
 ## Development
 
