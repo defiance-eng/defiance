@@ -1,7 +1,19 @@
 {
   "name": "defiance-sdk",
   "version": "0.1.0",
-  "description": "TypeScript client for the Defiance venue and AI Studio.",
+  "description": "TypeScript SDK for custom dataframe backtesting, Quiet Ledger trading charts, Defiance AI Studio, and the Defiance Venue.",
+  "keywords": [
+    "defiance",
+    "backtest",
+    "backtesting",
+    "dataframe",
+    "ohlcv",
+    "quant",
+    "trading-charts",
+    "svg",
+    "ai-studio",
+    "hyperevm"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"
