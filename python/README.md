@@ -79,6 +79,25 @@ For a structured FlowGraph, construct it with `FlowBuilder` and send `{"id": job
 - **Graph checks.** `validate_flow_graph(flow, check_node_types=True)` also lists node types this SDK's catalog doesn't know. Studio may know newer types, so treat that as a warning.
 - **Costs and coverage.** Set a realistic `feeBps` on each order: Hyperliquid charged 4.5 bps per fill on a test trade. Compare the report's `from` and `through` with the window you asked for, because Studio shortens it to the data it has.
 
+## Custom dataframe backtesting and charts
+
+Backtest any custom pair locally using a pandas DataFrame, Polars DataFrame, list of dicts, columnar dict, or CSV string, then save Defiance Quiet Ledger `16:9` / `4:5` SVG share cards and standalone interactive HTML reports.
+
+```python
+from defiance_sdk import backtest_dataframe
+
+res = backtest_dataframe(
+    df,
+    pair="NVDA",
+    name="NVDA Custom Factor",
+    fee_bps=5,
+    signal_column="signal",  # or pass strategy=fn / rule={...}
+)
+res.save_svg("card-16x9.svg", format="16:9", theme="dark")
+res.save_svg("card-4x5.svg", format="4:5", theme="paper")
+res.save_html("report.html", theme="dark")
+```
+
 ## Saved strategies
 
 `client.strategies` works in the account's strategy workspace (`create_draft`, `chat_edit`, `run_backtest`, `replay_status`, `wait_for_replay`, `compare_versions`, `report_html`) and keeps finished backtests (`save_tested`, `list_tested`, `read_tested`, `delete_tested`), sync and async. It needs a wallet session.

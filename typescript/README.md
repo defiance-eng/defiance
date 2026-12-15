@@ -66,6 +66,33 @@ Studio matches a prompt by keyword to one of four fixed rule families and runs t
 - **Graph checks.** `validateFlowGraph(flow, { checkNodeTypes: true })` also lists node types this SDK's catalog doesn't know. Studio may know newer types, so treat that as a warning.
 - **Costs and coverage.** Set a realistic `feeBps` on each order: Hyperliquid charged 4.5 bps per fill on a test trade. Compare the report's `from` and `through` with the window you asked for, because Studio shortens it to the data it has.
 
+## Custom dataframe backtesting and charts
+
+Run a strictly causal local backtest on any pair with your own OHLCV rows, columnar dataframe, or CSV string, and export Defiance Quiet Ledger `16:9` / `4:5` SVG/PNG share cards and interactive HTML reports.
+
+```ts
+import { writeFileSync } from "node:fs";
+import { backtestDataframe } from "defiance-sdk";
+
+const res = backtestDataframe(rows, {
+  pair: "NVDA",
+  name: "NVDA Custom Factor",
+  feeBps: 5,
+  strategy: (bar, ctx) => {
+    const score = Number(bar.features.score ?? 0);
+    if (!ctx.position && score > 1.0) return { side: "long", reason: "Score breakout" };
+    if (ctx.position && score < -0.5) return { side: "close", reason: "Score fade" };
+    return null;
+  },
+});
+
+writeFileSync("card-16x9.svg", res.toSvg({ format: "16:9", theme: "dark" }));
+writeFileSync("card-4x5.svg", res.toSvg({ format: "4:5", theme: "paper" }));
+writeFileSync("report.html", res.toHtml({ theme: "dark" }));
+```
+
+You can also pass `signalColumn` or `rule` instead of a callback. In browsers, `await res.toPngBlob({ format: "16:9" })` renders a 2x retina PNG (`2400x1350` or `1440x1800`).
+
 ## Errors
 
 A refused request throws `DefianceApiError` with `status`, `body`, `retryAfter`, and:

@@ -30,3 +30,26 @@ export { errorAdvice, isEmptyErrorBody, retryAfterMilliseconds } from "./advice.
 export type { ErrorAdvice } from "./advice.js";
 export { checkLiveAction, liveActionBody } from "./live.js";
 export type { LiveActionParams, LiveVenue } from "./live.js";
+export { backtestDataframe, parseDataframe } from "./dataframe.js";
+export type {
+  ColumnarDataframeInput,
+  DataframeBacktestOptions,
+  DataframeBacktestResult,
+  DataframeBacktestStats,
+  DataframeBar,
+  DataframeInput,
+  DataframeRowInput,
+  DataframeRuleSpec,
+  DataframeStrategyFn,
+  DataframeTrade,
+  FlowBlockSummary,
+  OpenPositionState,
+  RuleOperator,
+  SignalAction,
+  SignalOrder,
+  StrategyContext,
+  TradeSide,
+  WalkForwardFold,
+} from "./dataframe.js";
+export { renderBacktestCardSvg, renderBacktestReportHtml, svgToPngBlob } from "./dataframe-visuals.js";
+export type { BacktestCardFormat, BacktestCardOptions, BacktestCardTheme, BacktestHtmlOptions } from "./dataframe-visuals.js";

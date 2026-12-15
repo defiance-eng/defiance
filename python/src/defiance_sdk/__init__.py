@@ -49,6 +49,18 @@ from .dee import (
 from .advice import error_advice, is_empty_error_body, retry_after_milliseconds
 from .errors import DefianceApiError
 from .live import check_live_action, live_action_body
+from .dataframe import (
+    DataframeBacktestResult,
+    DataframeBacktestStats,
+    DataframeBar,
+    DataframeTrade,
+    OpenPositionState,
+    StrategyContext,
+    WalkForwardFold,
+    backtest_dataframe,
+    parse_dataframe,
+)
+from .dataframe_visuals import render_backtest_card_svg, render_backtest_report_html
 from .flow import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
     CUSTOM_MODEL_FORMULA_VARS,
@@ -178,4 +190,15 @@ __all__ = [
     "retry_after_milliseconds",
     "check_live_action",
     "live_action_body",
+    "DataframeBar",
+    "OpenPositionState",
+    "StrategyContext",
+    "DataframeTrade",
+    "WalkForwardFold",
+    "DataframeBacktestStats",
+    "DataframeBacktestResult",
+    "parse_dataframe",
+    "backtest_dataframe",
+    "render_backtest_card_svg",
+    "render_backtest_report_html",
 ]
