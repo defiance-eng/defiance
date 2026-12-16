@@ -1,6 +1,6 @@
 # Defiance
 
-A Rust-first backtesting framework for perpetuals, prediction markets, and custom feeds. Replay strategies locally with real perp mechanics and Quiet Ledger charts, or run against live Defiance AI Studio (`https://defiance.so`) and Venue (`https://api.defiance.so`) data.
+The Rust framework for agentic finance. Pull live market and alternative data, prove strategies offline under real perpetual and venue mechanics, validate out of sample, and route capital across venues from one codebase.
 
 | Runtime | Requirements | Guide |
 | --- | --- | --- |
@@ -9,9 +9,9 @@ A Rust-first backtesting framework for perpetuals, prediction markets, and custo
 | Python | Python 3.11+ | [python/README.md](python/README.md) |
 | Docs | Quickstart and framework reference | [docs.defiance.so/sdk/quickstart](https://docs.defiance.so/sdk/quickstart/) |
 
-## Local causal backtest
+## Prove an idea offline
 
-Pass any OHLCV CSV, rows, or dataframe to replay offline with leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and SVG or HTML chart export. Rust, TypeScript, Python, and MCP share the same deterministic replay suite in `fixtures/perp-replays.json`.
+Replay any OHLCV CSV, rows, or dataframe locally with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and Quiet Ledger SVG or HTML charts. Rust, TypeScript, Python, and MCP all verify against the same deterministic replay fixtures in `fixtures/perp-replays.json`.
 
 ```rust
 use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
@@ -46,9 +46,9 @@ print(res.stats.return_pct, res.stats.win_rate)
 res.save_svg("card.svg", format="16:9", theme="dark")
 ```
 
-## Cloud replay on Defiance feeds
+## Run on live Defiance feeds and route capital
 
-Public market lookups and Studio backtests work without login. `run_backtest` submits a prompt or `FlowGraph` and polls until the server report finishes.
+Public market lookups, Studio feeds, and cloud replays work without sign-in. Add a wallet session to manage saved strategies, stream live SSE account and agent runs, and execute guarded live actions.
 
 ```rust
 use defiance::{DefianceClient, RunBacktestOptions};
@@ -87,6 +87,6 @@ with DefianceClient() as client:
 
 ## Hosts and units
 
-The Venue API uses `https://api.defiance.so` and AI Studio uses `https://defiance.so`. Clients keep those hosts separate. Account actions use a wallet session bound to the issuing origin, so create one client per user in a multi-user server.
+The Venue API uses `https://api.defiance.so` and AI Studio uses `https://defiance.so`. Clients keep those hosts separate. Account and live execution calls use a wallet session bound to the issuing origin, so create one client per user in a multi-user service.
 
 Venue amounts use decimal integer strings in six-decimal USDC units (`"1000000"` equals one USDC). Studio fields like `budgetUsd` use dollars, while `amountUnits` and agent portfolio `budget` use base units. Read live deployment addresses from `GET /v1/config` before signing a transaction.

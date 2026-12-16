@@ -346,7 +346,7 @@ pub fn render_backtest_report_html(
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>{title} — Defiance Backtest</title>
+<title>{title} | Defiance</title>
 <style>
   body {{ margin: 0; background: {bg}; color: {fg}; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; padding: 32px; }}
   .wrap {{ max-width: 1200px; margin: 0 auto; }}

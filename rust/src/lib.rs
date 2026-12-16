@@ -1,7 +1,8 @@
-//! # Defiance Backtest
+//! # Defiance
 //!
-//! Rust-first causal backtesting framework for perpetuals, prediction markets, and custom feeds,
-//! with Quiet Ledger SVG/HTML charts and live Defiance Studio & Venue API clients.
+//! The Rust framework for agentic finance. Pull live market and alternative data, run causal
+//! offline simulations with real perpetual mechanics and Quiet Ledger charts, validate strategies,
+//! and route guarded live execution from one codebase.
 //!
 //! ## Offline dataframe backtest
 //!

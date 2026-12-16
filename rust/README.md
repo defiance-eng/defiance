@@ -1,21 +1,21 @@
 # Defiance (Rust)
 
-Rust-first causal backtesting framework for perpetuals, prediction markets, and custom feeds, with Quiet Ledger chart export and async clients for Defiance AI Studio (`https://defiance.so`) and the Defiance Venue API (`https://api.defiance.so`).
+The Rust framework for agentic finance. Run local causal simulations with real perpetual mechanics and Quiet Ledger charts, pull live market and alt feeds from Defiance AI Studio (`https://defiance.so`), build FlowGraphs, stream SSE state, and route guarded execution on Defiance (`https://api.defiance.so`) and connected venues.
 
 ## Install
 
-Requires Rust 1.80+. Add the `defiance` crate from `defiance-eng/defiance-backtest`:
+Requires Rust 1.80+. Add the `defiance` crate from `defiance-eng/defiance`:
 
 ```toml
 [dependencies]
-defiance = { git = "https://github.com/defiance-eng/defiance-backtest", subdirectory = "rust" }
+defiance = { git = "https://github.com/defiance-eng/defiance", subdirectory = "rust" }
 ```
 
-For offline local backtesting with zero HTTP dependencies:
+For offline local backtesting and chart export with zero HTTP dependencies:
 
 ```toml
 [dependencies]
-defiance = { git = "https://github.com/defiance-eng/defiance-backtest", subdirectory = "rust", default-features = false }
+defiance = { git = "https://github.com/defiance-eng/defiance", subdirectory = "rust", default-features = false }
 ```
 
 ## Local causal backtest
@@ -65,7 +65,7 @@ res.save_svg("card.svg", BacktestCardOptions::default())?;
 res.save_html("report.html", BacktestHtmlOptions::default())?;
 ```
 
-## Server backtests and live feeds
+## Live feeds, cloud replay, and guarded execution
 
 ```rust
 use defiance::{DefianceClient, RunBacktestOptions};
