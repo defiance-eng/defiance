@@ -10,7 +10,7 @@ TypeScript and Python SDKs for **custom dataframe backtesting with Defiance Quie
 
 ## Local custom dataframe backtesting & charts (zero dependencies)
 
-Bring any OHLCV + custom feature dataframe (rows, columnar dict/object, CSV, pandas, or Polars), pass a buy/sell callback, signal column, or rule, and get strictly causal `next_open` backtest metrics plus Defiance's `16:9` / `4:5` SVG/PNG share cards and interactive HTML candlestick/equity reports.
+Bring any OHLCV + custom feature dataframe (rows, columnar dict/object, CSV, pandas, or Polars), pass a buy/sell callback, signal column, or rule, and get strictly causal `next_open` backtest metrics plus Defiance's `16:9` / `4:5` SVG/PNG equity-curve share cards and standalone interactive HTML candlestick reports.
 
 ### TypeScript
 
