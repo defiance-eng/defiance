@@ -1,6 +1,6 @@
 # Defiance
 
-The Rust framework for agentic finance. Pull live market and alternative data, backtest strategies offline, and route capital across venues from one codebase.
+The Rust framework for agentic finance. Pull live market and alternative data, backtest strategies offline, and trade stocks, futures, event contracts and onchain tokens from one codebase.
 
 | Runtime | Package | Install | Guide |
 | --- | --- | --- | --- |
