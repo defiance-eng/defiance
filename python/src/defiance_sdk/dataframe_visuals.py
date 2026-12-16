@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import math
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, Sequence
 
@@ -266,7 +267,7 @@ def render_backtest_card_svg(
     stat_items = [
         ("Max drawdown", f"{result.stats.max_drawdown_pct:.2f}%", p["neg"] if result.stats.max_drawdown_pct > 20 else p["text"]),
         ("Sharpe ratio", f"{result.stats.sharpe:.2f}" if result.stats.sharpe is not None else "-", p["pos"] if result.stats.sharpe and result.stats.sharpe > 0 else p["text"]),
-        ("Win rate", f"{round(result.stats.win_rate_pct)}%" if result.stats.win_rate_pct is not None else "-", p["text"]),
+        ("Win rate", f"{math.floor(result.stats.win_rate_pct + 0.5)}%" if result.stats.win_rate_pct is not None else "-", p["text"]),
         ("Closed trades", str(result.stats.closed_trades), p["text"]),
     ]
     stats_svg = "".join(
@@ -341,18 +342,21 @@ def render_backtest_report_html(
     card45 = render_backtest_card_svg(result, format="4:5", theme=theme)
     safe_json = lambda v: json.dumps(v).replace("<", "\\u003c")
 
-    bars_data = [[b.iso[:16].replace("T", " "), b.open, b.high, b.low, b.close] for b in result.bars[-240:]]
+    def stamp(iso: str) -> str:
+        return iso.replace("T", " ").removesuffix("Z")
+
+    bars_data = [[stamp(b.iso), b.open, b.high, b.low, b.close] for b in result.bars[-240:]]
     trades_data = [
         {
             "id": t.id,
             "side": t.side,
             "isPartial": t.is_partial,
-            "closedPct": round(t.closed_pct, 1),
-            "leverage": round(t.leverage, 1),
-            "entryIso": t.entry_iso[:16].replace("T", " "),
-            "exitIso": t.exit_iso[:16].replace("T", " "),
-            "entryPrice": round(t.entry_price, 4),
-            "exitPrice": round(t.exit_price, 4),
+            "closedPct": t.closed_pct,
+            "leverage": t.leverage,
+            "entryIso": stamp(t.entry_iso),
+            "exitIso": stamp(t.exit_iso),
+            "entryPrice": t.entry_price,
+            "exitPrice": t.exit_price,
             "pnlUsd": round(t.pnl_usd, 2),
             "returnPct": round(t.return_pct, 2),
             "fundingUsd": round(t.funding_usd, 2),
@@ -369,15 +373,15 @@ def render_backtest_report_html(
             f'<td class="num {"pos" if f.return_pct >= 0 else "neg"}">{_esc(_fmt_pct(f.return_pct))}</td>'
             f'<td class="num muted">{_esc(_fmt_pct(f.buy_hold_pct))}</td><td class="num">{f.max_drawdown_pct:.2f}%</td>'
             f'<td class="num">{f"{f.sharpe:.2f}" if f.sharpe is not None else "-"}</td><td class="num">{f.trades}</td>'
-            f'<td class="num">{f"{round(f.win_rate_pct)}%" if f.win_rate_pct is not None else "-"}</td></tr>'
+            f'<td class="num">{f"{math.floor(f.win_rate_pct + 0.5)}%" if f.win_rate_pct is not None else "-"}</td></tr>'
             for f in result.walk_forward_folds
         )
         folds_html = f'<section class="panel"><div class="panel-head"><h2>Walk-forward folds</h2><span class="meta">{len(result.walk_forward_folds)} equal splits</span></div><div class="table-wrap"><table><thead><tr><th>Fold</th><th>Window</th><th class="num">Return</th><th class="num">Buy &amp; Hold</th><th class="num">Max drawdown</th><th class="num">Sharpe</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
 
     def _trade_row(t: dict) -> str:
         side_lbl = "Long" if t["side"] == "long" else "Short"
-        lev_txt = f" {t['leverage']}x" if t["leverage"] > 1.05 else ""
-        part_txt = f' <span class="muted">{round(t["closedPct"])}%</span>' if t["isPartial"] else ""
+        lev_txt = f" {t['leverage']:g}x" if t["leverage"] > 1.05 else ""
+        part_txt = f' <span class="muted">{round(t["closedPct"], 2):g}%</span>' if t["closedPct"] < 99.999999 else ""
         ret_cls = "pos" if t["returnPct"] >= 0 else "neg"
         pnl_cls = "pos" if t["pnlUsd"] >= 0 else "neg"
         pnl_sign = "+" if t["pnlUsd"] >= 0 else "-"
@@ -385,7 +389,7 @@ def render_backtest_report_html(
             f'<tr><td class="muted">#{t["id"]}</td>'
             f'<td><span class="side-tag {t["side"]}">{side_lbl}{lev_txt}</span>{part_txt}</td>'
             f'<td class="muted">{_esc(t["entryIso"])}</td><td class="muted">{_esc(t["exitIso"])}</td>'
-            f'<td class="num">{t["entryPrice"]:,}</td><td class="num">{t["exitPrice"]:,}</td>'
+            f'<td class="num">{t["entryPrice"]:,.10g}</td><td class="num">{t["exitPrice"]:,.10g}</td>'
             f'<td class="num {ret_cls}">{_esc(_fmt_pct(t["returnPct"]))}</td>'
             f'<td class="num {pnl_cls}">{pnl_sign}${abs(t["pnlUsd"]):.2f}</td>'
             f'<td class="num muted">{t["holdBars"]}</td><td class="muted">{_esc(t["triggerReason"])}</td>'
@@ -395,6 +399,11 @@ def render_backtest_report_html(
     trade_rows = "".join(_trade_row(t) for t in reversed(trades_data[-200:])) or '<tr><td colspan="11" class="muted" style="text-align:center;padding:24px;">No closed trades on this window</td></tr>'
 
     s = result.stats
+    position_rate = (
+        f'<div class="kpi"><span class="kpi-k">Position win rate</span><span class="kpi-v">{math.floor(s.position_win_rate_pct + 0.5)}%</span></div>'
+        if s.partial_exits and s.position_win_rate_pct is not None else ""
+    )
+    trade_count = ("Latest 200 of " if len(trades_data) > 200 else "") + str(len(trades_data))
     funding_kpi = (
         f'<div class="kpi"><span class="kpi-k">Net funding</span><span class="kpi-v {"neg" if s.total_funding_usd > 0 else "pos"}">{"-" if s.total_funding_usd > 0 else "+"}${abs(s.total_funding_usd):.2f}</span></div>'
         if abs(s.total_funding_usd) >= 0.01
@@ -426,11 +435,11 @@ def render_backtest_report_html(
 </style></head><body><div class="shell">
 <div class="topbar"><div class="brand"><span class="brand-d">D</span><span>defiance.so</span></div><span class="meta">{_esc(result.pair)} {_esc(result.interval)} {_esc(result.from_iso[:10])} to {_esc(result.through_iso[:10])}</span></div>
 <div class="hero"><div><h1>{_esc(heading)}</h1><p>{_esc(result.description)}</p></div><div class="hero-right"><div class="hero-ret {"pos" if s.return_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.return_pct))}</div><div class="hero-eq">{_esc(_fmt_usd(s.end_equity))} ({_esc(_fmt_start(s.initial_cash))})</div></div></div>
-<div class="kpi-strip"><div class="kpi"><span class="kpi-k">Buy &amp; Hold</span><span class="kpi-v {"pos" if s.buy_hold_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.buy_hold_pct))}</span></div><div class="kpi"><span class="kpi-k">Max drawdown</span><span class="kpi-v">{s.max_drawdown_pct:.2f}%</span></div><div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">{f"{s.sharpe:.2f}" if s.sharpe is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">{f"{s.profit_factor:.2f}" if s.profit_factor is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">{f"{round(s.win_rate_pct)}%" if s.win_rate_pct is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">{s.closed_trades}</span></div><div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">${s.total_fees_usd:.2f}</span></div>{funding_kpi}{lev_kpi}</div>
+<div class="kpi-strip"><div class="kpi"><span class="kpi-k">Buy &amp; Hold</span><span class="kpi-v {"pos" if s.buy_hold_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.buy_hold_pct))}</span></div><div class="kpi"><span class="kpi-k">Max drawdown</span><span class="kpi-v">{s.max_drawdown_pct:.2f}%</span></div><div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">{f"{s.sharpe:.2f}" if s.sharpe is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">{f"{s.profit_factor:.2f}" if s.profit_factor is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">{f"{math.floor(s.win_rate_pct + 0.5)}%" if s.win_rate_pct is not None else "-"}</span></div>{position_rate}<div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">{s.closed_trades}</span></div><div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">${s.total_fees_usd:.2f}</span></div>{funding_kpi}{lev_kpi}</div>
 <section class="panel"><div class="panel-head"><h2>Shareable strategy card</h2><div class="controls"><div class="seg" id="fmtSeg"><button type="button" class="active" data-fmt="16:9">16:9 X</button><button type="button" data-fmt="4:5">4:5 Mobile</button></div><button type="button" class="btn" id="dlSvg">Download SVG</button><button type="button" class="btn btn-primary" id="dlPng">Download 2x PNG</button></div></div><div class="card-stage" id="cardStage">{card16}</div></section>
 <section class="panel"><div class="panel-head"><h2>Price &amp; trade markers</h2><span class="meta">{_esc(result.pair)} ({len(bars_data)} bars shown)</span></div><div class="canvas-box"><div class="tooltip" id="priceTip">Hover chart to inspect bars</div><canvas id="priceCanvas"></canvas></div></section>
 {folds_html}
-<section class="panel"><div class="panel-head"><h2>Trade tape</h2><span class="meta">{len(trades_data)} closed trades</span></div><div class="table-wrap"><table><thead><tr><th>#</th><th>Side</th><th>Entry</th><th>Exit</th><th class="num">Entry px</th><th class="num">Exit px</th><th class="num">Return</th><th class="num">PnL</th><th class="num">Bars</th><th>Trigger</th><th>Exit</th></tr></thead><tbody>{trade_rows}</tbody></table></div></section>
+<section class="panel"><div class="panel-head"><h2>Trade tape</h2><span class="meta">{trade_count} closed trades</span></div><div class="table-wrap"><table><thead><tr><th>#</th><th>Side</th><th>Entry</th><th>Exit</th><th class="num">Entry px</th><th class="num">Exit px</th><th class="num">Return</th><th class="num">PnL</th><th class="num">Bars</th><th>Trigger</th><th>Exit</th></tr></thead><tbody>{trade_rows}</tbody></table></div></section>
 </div><script>
 const C16={safe_json(card16)},C45={safe_json(card45)},BARS={safe_json(bars_data)},TRADES={safe_json(trades_data)},POS={safe_json(p["pos"])},NEG={safe_json(p["neg"])},BRD={safe_json(p["border"])},MUT={safe_json(p["muted"])};
 let fmt='16:9';const stg=document.getElementById('cardStage');
@@ -438,6 +447,6 @@ document.getElementById('fmtSeg').addEventListener('click',e=>{{const b=e.target
 const curSvg=()=>fmt==='4:5'?C45:C16;
 document.getElementById('dlSvg').addEventListener('click',()=>{{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([curSvg()],{{type:'image/svg+xml'}}));a.download='defiance-backtest-'+fmt.replace(':','x')+'.svg';a.click();}});
 document.getElementById('dlPng').addEventListener('click',()=>{{const w=fmt==='4:5'?1440:2400,h=fmt==='4:5'?1800:1350,u=URL.createObjectURL(new Blob([curSvg()],{{type:'image/svg+xml'}})),img=new Image();img.onload=()=>{{const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);c.toBlob(b=>{{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='defiance-backtest-'+fmt.replace(':','x')+'.png';a.click();}},'image/png');URL.revokeObjectURL(u);}};img.src=u;}});
-function draw(hiIdx){{const cv=document.getElementById('priceCanvas'),dpr=window.devicePixelRatio||1,rc=cv.getBoundingClientRect();cv.width=Math.max(300,Math.round(rc.width*dpr));cv.height=Math.round(290*dpr);const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);const W=rc.width,H=290,pL=8,pR=64,pT=26,pB=24,pw=W-pL-pR,ph=H-pT-pB;ctx.clearRect(0,0,W,H);if(!BARS.length)return;let lo=1e18,hi=-1e18;for(const b of BARS){{lo=Math.min(lo,b[3]);hi=Math.max(hi,b[2]);}}const sp=Math.max(1e-9,hi-lo);lo-=sp*.06;hi+=sp*.06;const yOf=v=>pT+((hi-v)/(hi-lo))*ph,step=pw/Math.max(1,BARS.length),cw=Math.max(1.5,Math.min(8,step*.65));ctx.strokeStyle=BRD;ctx.fillStyle=MUT;ctx.font='11px DIN 2014,Arial,sans-serif';for(let i=0;i<=4;i++){{const y=pT+(i/4)*ph,v=hi-(i/4)*(hi-lo);ctx.beginPath();ctx.setLineDash([2,4]);ctx.moveTo(pL,y);ctx.lineTo(W-pR,y);ctx.stroke();ctx.setLineDash([]);ctx.fillText(v>=100?v.toFixed(1):v.toFixed(3),W-pR+8,y+4);}}BARS.forEach((b,i)=>{{const x=pL+i*step+step*.5,up=b[4]>=b[1];ctx.strokeStyle=up?POS:NEG;ctx.fillStyle=up?POS:NEG;ctx.beginPath();ctx.moveTo(x,yOf(b[2]));ctx.lineTo(x,yOf(b[3]));ctx.stroke();ctx.fillRect(x-cw/2,Math.min(yOf(b[1]),yOf(b[4])),cw,Math.max(1.5,Math.abs(yOf(b[4])-yOf(b[1]))));}});const byIso=new Map(BARS.map((b,i)=>[b[0],i]));for(const t of TRADES){{const ei=byIso.get(t.entryIso);if(ei!==undefined){{const x=pL+ei*step+step*.5,y=yOf(t.entryPrice);ctx.fillStyle=t.side==='long'?POS:NEG;ctx.beginPath();if(t.side==='long'){{ctx.moveTo(x,y+4);ctx.lineTo(x-5,y+12);ctx.lineTo(x+5,y+12);}}else{{ctx.moveTo(x,y-4);ctx.lineTo(x-5,y-12);ctx.lineTo(x+5,y-12);}}ctx.closePath();ctx.fill();}}}}if(typeof hiIdx==='number'&&BARS[hiIdx]){{const b=BARS[hiIdx],x=pL+hiIdx*step+step*.5;ctx.strokeStyle=MUT;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,pT);ctx.lineTo(x,H-pB);ctx.stroke();ctx.setLineDash([]);document.getElementById('priceTip').textContent=b[0]+'   O '+b[1].toFixed(2)+'   H '+b[2].toFixed(2)+'   L '+b[3].toFixed(2)+'   C '+b[4].toFixed(2);}}}}
+function draw(hiIdx){{const cv=document.getElementById('priceCanvas'),dpr=window.devicePixelRatio||1,rc=cv.getBoundingClientRect();cv.width=Math.max(300,Math.round(rc.width*dpr));cv.height=Math.round(290*dpr);const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);const W=rc.width,H=290,pL=8,pR=64,pT=26,pB=24,pw=W-pL-pR,ph=H-pT-pB;ctx.clearRect(0,0,W,H);if(!BARS.length)return;let lo=1e18,hi=-1e18;for(const b of BARS){{lo=Math.min(lo,b[3]);hi=Math.max(hi,b[2]);}}const sp=Math.max(1e-9,hi-lo);lo-=sp*.06;hi+=sp*.06;const yOf=v=>pT+((hi-v)/(hi-lo))*ph,step=pw/Math.max(1,BARS.length),cw=Math.max(1.5,Math.min(8,step*.65));ctx.strokeStyle=BRD;ctx.fillStyle=MUT;ctx.font='11px DIN 2014,Arial,sans-serif';for(let i=0;i<=4;i++){{const y=pT+(i/4)*ph,v=hi-(i/4)*(hi-lo);ctx.beginPath();ctx.setLineDash([2,4]);ctx.moveTo(pL,y);ctx.lineTo(W-pR,y);ctx.stroke();ctx.setLineDash([]);ctx.fillText(Math.abs(v)<.01?v.toExponential(2):Number(v.toPrecision(6)).toString(),W-pR+8,y+4);}}BARS.forEach((b,i)=>{{const x=pL+i*step+step*.5,up=b[4]>=b[1];ctx.strokeStyle=up?POS:NEG;ctx.fillStyle=up?POS:NEG;ctx.beginPath();ctx.moveTo(x,yOf(b[2]));ctx.lineTo(x,yOf(b[3]));ctx.stroke();ctx.fillRect(x-cw/2,Math.min(yOf(b[1]),yOf(b[4])),cw,Math.max(1.5,Math.abs(yOf(b[4])-yOf(b[1]))));}});const byIso=new Map(BARS.map((b,i)=>[b[0],i]));for(const t of TRADES){{const xi=byIso.get(t.exitIso);if(xi!==undefined){{ctx.fillStyle=t.pnlUsd>=0?POS:NEG;ctx.beginPath();ctx.arc(pL+(xi+.5)*step,yOf(t.exitPrice),3,0,2*Math.PI);ctx.fill();}}const ei=byIso.get(t.entryIso);if(ei!==undefined){{const x=pL+ei*step+step*.5,y=yOf(t.entryPrice);ctx.fillStyle=t.side==='long'?POS:NEG;ctx.beginPath();if(t.side==='long'){{ctx.moveTo(x,y+4);ctx.lineTo(x-5,y+12);ctx.lineTo(x+5,y+12);}}else{{ctx.moveTo(x,y-4);ctx.lineTo(x-5,y-12);ctx.lineTo(x+5,y-12);}}ctx.closePath();ctx.fill();}}}}if(typeof hiIdx==='number'&&BARS[hiIdx]){{const b=BARS[hiIdx],x=pL+hiIdx*step+step*.5;ctx.strokeStyle=MUT;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,pT);ctx.lineTo(x,H-pB);ctx.stroke();ctx.setLineDash([]);document.getElementById('priceTip').textContent=b[0]+'   O '+Number(b[1].toPrecision(9))+'   H '+Number(b[2].toPrecision(9))+'   L '+Number(b[3].toPrecision(9))+'   C '+Number(b[4].toPrecision(9));}}}}
 document.getElementById('priceCanvas').addEventListener('mousemove',e=>{{const r=e.target.getBoundingClientRect();draw(Math.max(0,Math.min(BARS.length-1,Math.floor(((e.clientX-r.left-8)/Math.max(1,r.width-72))*BARS.length))));}});window.addEventListener('resize',()=>draw());draw();
 </script></body></html>"""

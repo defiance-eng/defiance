@@ -16,9 +16,9 @@ uv build
 Install the built wheel in your application (add `[signing]` for local EIP-191 / EIP-712 signing via `eth-account`):
 
 ```sh
-pip install /path/to/defiance_sdk-0.1.0-py3-none-any.whl
+pip install /path/to/defiance_sdk-0.1.1-py3-none-any.whl
 # With local wallet & EIP-712 signing helpers:
-pip install "/path/to/defiance_sdk-0.1.0-py3-none-any.whl[signing]"
+pip install "/path/to/defiance_sdk-0.1.1-py3-none-any.whl[signing]"
 ```
 
 ## Read markets
@@ -97,6 +97,10 @@ res.save_svg("card-16x9.svg", format="16:9", theme="dark")
 res.save_svg("card-4x5.svg", format="4:5", theme="paper")
 res.save_html("report.html", theme="dark")
 ```
+
+For perps, set `leverage` or supply `leverage_column` on the signal row. Use `maker_fee_bps` and `taker_fee_bps` for separate rates. Funding defaults to zero. Supply `funding_rate_bps` per interval or `funding_rate_column` on UTC settlement rows, plus `funding_interval_hours` and optionally `funding_price_column`. A carried position pays before a next-open exit.
+
+Use `{"side": "reduce", "pct_of_initial": 30}` twice to leave 40% open. `pct` refers to the remaining amount. `stats.win_rate` and `stats.win_rate_pct` are identical percentages per exit fill. `stats.position_win_rate_pct` groups exits by position. All three are `None` without trades.
 
 ## Saved strategies
 

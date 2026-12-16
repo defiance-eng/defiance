@@ -1,0 +1,114 @@
+[
+  {
+    "name": "next open uses leverage and ATR known at signal time",
+    "options": {"leverageColumn":"lev","atrColumn":"atr","stopLossAtr":1},
+    "bars": [{"sig":1,"lev":10,"atr":2},{"lev":1,"atr":20,"low":96},{}],
+    "exits": [["stop_loss",98,100]],
+    "stats": {"avgLeverage":10,"pnlUsd":-2000,"winRate":0}
+  },
+  {
+    "name": "short exit fee uses quantity times exit price",
+    "options": {"initialCash":10004,"makerFeeBps":2,"takerFeeBps":4,"exitFeeTier":"maker"},
+    "bars": [{"sig":-1},{"sig":0},{"open":80,"close":80}],
+    "exits": [["signal",80,100]],
+    "stats": {"totalFeesUsd":5.6,"pnlUsd":1994.4,"winRate":100}
+  },
+  {
+    "name": "funding on carried position before a next-open exit",
+    "options": {"fundingRateBps":10},
+    "bars": [{"sig":1},{"sig":0},{"open":110,"close":110}],
+    "exits": [["signal",110,100]],
+    "stats": {"totalFundingUsd":11,"pnlUsd":989}
+  },
+  {
+    "name": "negative funding on short uses supplied settlement price and rate unit",
+    "options": {"fundingRateColumn":"fr","fundingPriceColumn":"oracle","fundingRateUnit":"pct","leverage":2},
+    "bars": [{"sig":-1},{"sig":0},{"fr":-0.1,"oracle":95,"open":90,"close":90}],
+    "exits": [["signal",90,100]],
+    "stats": {"totalFundingUsd":19,"pnlUsd":1981}
+  },
+  {
+    "name": "positive funding credit belongs to old side on flip",
+    "options": {"fundingRateBps":10},
+    "bars": [{"sig":-1},{"sig":1},{}],
+    "exits": [["flip",100,100],["end_of_data",100,100]],
+    "stats": {"totalFundingUsd":-10,"pnlUsd":10,"completedPositions":2,"winRate":50}
+  },
+  {
+    "name": "full target terminates ladder and exact 10 percent touch counts",
+    "options": {"takeProfitTargets":[{"profitPct":10,"closePct":100},{"profitPct":20,"closePct":50}]},
+    "bars": [{"sig":1},{"high":110},{}],
+    "exits": [["take_profit",110,100]],
+    "stats": {"returnPct":10}
+  },
+  {
+    "name": "unsorted ladder cannot jump over a nearer full take profit",
+    "options": {"takeProfitPct":5,"takeProfitTargets":[{"profitPct":10,"closePct":60},{"profitPct":2,"closePct":30}]},
+    "bars": [{"sig":1},{"high":112},{}],
+    "exits": [["partial_exit",102,30],["take_profit",105,70]],
+    "stats": {"returnPct":4.1,"partialExits":1,"completedPositions":1}
+  },
+  {
+    "name": "short entry ATR ladder stays anchored to the decision",
+    "options": {"atrColumn":"atr","takeProfitTargets":[{"atrMultiple":2,"closePct":100}]},
+    "bars": [{"sig":-1,"atr":2},{"atr":1,"low":97},{"atr":10,"low":95}],
+    "exits": [["take_profit",96,100]],
+    "stats": {"returnPct":4}
+  },
+  {
+    "name": "protective stop precedes liquidation on a continuous downward move",
+    "options": {"stopLossPct":2,"leverage":10},
+    "bars": [{"sig":1},{"low":88},{}],
+    "exits": [["stop_loss",98,100]],
+    "stats": {"liquidations":0,"returnPct":-20}
+  },
+  {
+    "name": "short gap through liquidation cannot escape via a pending close",
+    "options": {"stopLossPct":2,"leverage":10,"sizePct":50},
+    "bars": [{"sig":-1},{"sig":0},{"open":115,"close":115}],
+    "exits": [["liquidation",115,100]],
+    "stats": {"liquidations":1,"returnPct":-50}
+  },
+  {
+    "name": "open gap through TP takes precedence over later low",
+    "options": {"stopLossPct":2,"takeProfitPct":5},
+    "bars": [{"sig":1},{},{"open":110,"close":100,"low":80}],
+    "exits": [["take_profit",110,100]],
+    "stats": {"returnPct":10}
+  },
+  {
+    "name": "ambiguous intrabar tie favors the protective stop",
+    "options": {"stopLossPct":2,"takeProfitPct":5},
+    "bars": [{"sig":-1},{"high":104,"low":90},{}],
+    "exits": [["stop_loss",102,100]],
+    "stats": {"returnPct":-2}
+  },
+  {
+    "name": "ATR trailing stop cannot retreat with volatility",
+    "options": {"trailingStopAtr":1,"atrColumn":"atr"},
+    "bars": [{"sig":1,"atr":2},{"close":109,"high":110,"atr":2},{"open":109,"close":109,"atr":15},{"open":109,"low":106,"close":106,"atr":15}],
+    "exits": [["trailing_stop",108,100]],
+    "stats": {"returnPct":8}
+  },
+  {
+    "name": "30/30/40 with trailing enabled only after TP2",
+    "options": {"trailingStopPct":2,"takeProfitTargets":[{"profitPct":3,"closePct":30,"ofInitial":true,"moveStopToBreakeven":true},{"profitPct":6,"closePct":30,"ofInitial":true,"activateTrailingStop":true}]},
+    "bars": [{"sig":1},{"low":97,"high":103,"close":102},{"open":102,"high":110,"low":101,"close":109},{"open":109,"low":106,"close":107}],
+    "exits": [["partial_exit",103,30],["partial_exit",106,30],["trailing_stop",107.8,40]],
+    "stats": {"returnPct":5.82,"partialExits":2,"completedPositions":1,"winRate":100}
+  },
+  {
+    "name": "a profitable partial does not make the whole position a winner",
+    "options": {"takeProfitTargets":[{"profitPct":3,"closePct":30}]},
+    "bars": [{"sig":1},{"high":104},{"open":96,"close":96}],
+    "exits": [["partial_exit",103,30],["end_of_data",96,70]],
+    "stats": {"winRate":50,"positionWinRatePct":0,"returnPct":-1.9}
+  },
+  {
+    "name": "next open hold expires before later intrabar extremes",
+    "options": {"holdBars":1,"takeProfitPct":5},
+    "bars": [{"sig":1},{},{"open":101,"high":111,"close":109}],
+    "exits": [["hold_limit",101,100]],
+    "stats": {"returnPct":1}
+  }
+]

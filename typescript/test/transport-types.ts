@@ -1,8 +1,14 @@
-import { DefianceClient, backtestDataframe, streamStudioChat } from "../dist/index.js";
+import { DefianceClient, backtestDataframe, parseDataframe, streamStudioChat } from "../dist/index.js";
 const client = new DefianceClient();
-function checkDataframeTypes() {
+interface CustomCandle { ts: number; close: number; sig: number; }
+interface CustomColumns { ts: number[]; close: number[]; sig: number[]; }
+function checkDataframeTypes(rows: CustomCandle[], columns: CustomColumns) {
+  for (const input of [rows, columns, parseDataframe(rows)]) {
+    backtestDataframe(input, { pair: "ETH-PERP", signalColumn: "sig" });
+  }
   const res = backtestDataframe(
-    [{ ts: 1700000000000, open: 100, high: 105, low: 98, close: 104, lev: 10, fr: 0.0001 }],
+    [{ ts: 1700000000000, open: 100, high: 105, low: 98, close: 104, lev: 10, fr: 0.0001, oracle: 100 },
+     { ts: 1700003600000, open: 104, high: 105, low: 102, close: 103, lev: 2, fr: 0.0001, oracle: 104 }],
     {
       pair: "BTC-PERP",
       leverage: 10,
@@ -10,6 +16,7 @@ function checkDataframeTypes() {
       makerFeeBps: 2,
       takerFeeBps: 4,
       fundingRateColumn: "fr",
+      fundingPriceColumn: "oracle",
       fundingIntervalHours: 8,
       trailingStopPct: 2.5,
       breakevenTriggerPct: 3,
@@ -25,6 +32,9 @@ function checkDataframeTypes() {
   );
   const _winRate: number | null = res.stats.winRate;
   const _winRatePct: number | null = res.stats.winRatePct;
+  const _positionRate: number | null = res.stats.positionWinRatePct;
+  const _foldRate: number | null = res.walkForwardFolds[0].winRate;
+  void _positionRate; void _foldRate;
   const _funding: number = res.stats.totalFundingUsd;
   const _liqs: number = res.stats.liquidations;
   void _winRate; void _winRatePct; void _funding; void _liqs;

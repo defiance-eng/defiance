@@ -476,17 +476,19 @@ export function renderBacktestReportHtml(
   const card4x5 = renderBacktestCardSvg(result, { format: "4:5", theme });
 
   const safeJson = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
-  const compactBars = result.bars.slice(-240).map(b => [b.iso.slice(0, 16).replace("T", " "), b.open, b.high, b.low, b.close]);
+  // Milliseconds distinguish fills on separate sub-minute candles.
+  const stamp = (iso: string) => iso.replace("T", " ").replace(/(\.000)?Z$/, "");
+  const compactBars = result.bars.slice(-240).map(b => [stamp(b.iso), b.open, b.high, b.low, b.close]);
   const compactTrades = result.trades.map(t => ({
     id: t.id,
     side: t.side,
     isPartial: t.isPartial,
     closedPct: t.closedPct,
-    leverage: Number(t.leverage.toFixed(1)),
-    entryIso: t.entryIso.slice(0, 16).replace("T", " "),
-    exitIso: t.exitIso.slice(0, 16).replace("T", " "),
-    entryPrice: Number(t.entryPrice.toFixed(4)),
-    exitPrice: Number(t.exitPrice.toFixed(4)),
+    leverage: t.leverage,
+    entryIso: stamp(t.entryIso),
+    exitIso: stamp(t.exitIso),
+    entryPrice: t.entryPrice,
+    exitPrice: t.exitPrice,
     pnlUsd: Number(t.pnlUsd.toFixed(2)),
     returnPct: Number(t.returnPct.toFixed(2)),
     fundingUsd: Number(t.fundingUsd.toFixed(2)),
@@ -516,15 +518,19 @@ export function renderBacktestReportHtml(
       </section>`
     : "";
 
+  const positionRate = result.stats.partialExits && result.stats.positionWinRatePct != null
+    ? '<div class="kpi"><span class="kpi-k">Position win rate</span><span class="kpi-v">' + Math.round(result.stats.positionWinRatePct) + '%</span></div>'
+    : "";
+  const tradeCount = (compactTrades.length > 200 ? "Latest 200 of " : "") + compactTrades.length;
   const tradesRows = compactTrades.length > 0
-    ? compactTrades.slice().reverse().slice(0, 200).map(t => `
+    ? compactTrades.slice(-200).reverse().map(t => `
         <tr>
           <td class="muted">#${t.id}</td>
-          <td><span class="side-tag ${t.side}">${t.side === "long" ? "Long" : "Short"}${t.leverage > 1.05 ? ` ${t.leverage}x` : ""}</span>${t.isPartial ? ` <span class="muted">${Math.round(t.closedPct)}%</span>` : ""}</td>
+          <td><span class="side-tag ${t.side}">${t.side === "long" ? "Long" : "Short"}${t.leverage > 1.05 ? ` ${t.leverage}x` : ""}</span>${t.closedPct < 99.999999 ? ` <span class="muted">${Number(t.closedPct.toFixed(2))}%</span>` : ""}</td>
           <td class="muted">${esc(t.entryIso)}</td>
           <td class="muted">${esc(t.exitIso)}</td>
-          <td class="num">${t.entryPrice.toLocaleString("en-US")}</td>
-          <td class="num">${t.exitPrice.toLocaleString("en-US")}</td>
+          <td class="num">${t.entryPrice.toLocaleString("en-US", {maximumSignificantDigits: 10})}</td>
+          <td class="num">${t.exitPrice.toLocaleString("en-US", {maximumSignificantDigits: 10})}</td>
           <td class="num ${t.returnPct >= 0 ? "pos" : "neg"}">${esc(fmtSignedPct(t.returnPct))}</td>
           <td class="num ${t.pnlUsd >= 0 ? "pos" : "neg"}">${t.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(t.pnlUsd).toFixed(2)}</td>
           <td class="num muted">${t.holdBars}</td>
@@ -626,6 +632,7 @@ export function renderBacktestReportHtml(
     <div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">${s.sharpe !== null ? s.sharpe.toFixed(2) : "-"}</span></div>
     <div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">${s.profitFactor !== null ? s.profitFactor.toFixed(2) : "-"}</span></div>
     <div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">${s.winRate !== null ? `${Math.round(s.winRate)}%` : "-"}</span></div>
+    ${positionRate}
     <div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">${s.closedTrades}</span></div>
     <div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">$${s.totalFeesUsd.toFixed(2)}</span></div>
     ${Math.abs(s.totalFundingUsd) >= 0.01 ? `<div class="kpi"><span class="kpi-k">Net funding</span><span class="kpi-v ${s.totalFundingUsd > 0 ? "neg" : "pos"}">${s.totalFundingUsd > 0 ? "-" : "+"}$${Math.abs(s.totalFundingUsd).toFixed(2)}</span></div>` : ""}
@@ -660,7 +667,7 @@ export function renderBacktestReportHtml(
   ${foldsRows}
 
   <section class="panel">
-    <div class="panel-head"><h2>Trade tape</h2><span class="meta">${compactTrades.length} closed trades</span></div>
+    <div class="panel-head"><h2>Trade tape</h2><span class="meta">${tradeCount} closed trades</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>Side</th><th>Entry</th><th>Exit</th><th class="num">Entry px</th><th class="num">Exit px</th><th class="num">Return</th><th class="num">PnL</th><th class="num">Bars</th><th>Trigger</th><th>Exit</th></tr></thead>
       <tbody>${tradesRows}</tbody>
@@ -742,7 +749,7 @@ function drawPriceChart(hoverIdx) {
     const y = padT + (i / 4) * ph;
     const val = hi - (i / 4) * (hi - lo);
     ctx.beginPath(); ctx.setLineDash([2, 4]); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillText(val >= 100 ? val.toFixed(1) : val.toFixed(3), W - padR + 8, y + 4);
+    ctx.fillText(Math.abs(val) < 0.01 ? val.toExponential(2) : Number(val.toPrecision(6)).toString(), W - padR + 8, y + 4);
   }
   BARS.forEach((b, i) => {
     const x = padL + i * step + step * 0.5;
@@ -756,6 +763,13 @@ function drawPriceChart(hoverIdx) {
   });
   const idxByIso = new Map(BARS.map((b, i) => [b[0], i]));
   for (const t of TRADES) {
+    const xi = idxByIso.get(t.exitIso);
+    if (xi !== undefined) {
+      ctx.fillStyle = t.pnlUsd >= 0 ? POS_COLOR : NEG_COLOR;
+      ctx.beginPath();
+      ctx.arc(padL + (xi + 0.5) * step, yOf(t.exitPrice), 3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
     const ei = idxByIso.get(t.entryIso);
     if (ei !== undefined) {
       const x = padL + ei * step + step * 0.5;
@@ -772,7 +786,7 @@ function drawPriceChart(hoverIdx) {
     const x = padL + hoverIdx * step + step * 0.5;
     ctx.strokeStyle = MUTED_COLOR; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, H - padB); ctx.stroke(); ctx.setLineDash([]);
-    document.getElementById('priceTip').textContent = b[0] + '   O ' + b[1].toFixed(2) + '   H ' + b[2].toFixed(2) + '   L ' + b[3].toFixed(2) + '   C ' + b[4].toFixed(2);
+    document.getElementById('priceTip').textContent = b[0] + '   O ' + Number(b[1].toPrecision(9)) + '   H ' + Number(b[2].toPrecision(9)) + '   L ' + Number(b[3].toPrecision(9)) + '   C ' + Number(b[4].toPrecision(9));
   }
 }
 const pc = document.getElementById('priceCanvas');

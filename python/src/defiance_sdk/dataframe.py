@@ -8,8 +8,10 @@ from __future__ import annotations
 import csv
 import io
 import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from numbers import Real
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, overload
 
@@ -175,9 +177,10 @@ class WalkForwardFold:
     trades: int
     win_rate_pct: float | None
 
-    @property
-    def win_rate(self) -> float | None:
-        return self.win_rate_pct
+    win_rate: float | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "win_rate", self.win_rate_pct)
 
 
 @dataclass(frozen=True)
@@ -208,10 +211,12 @@ class DataframeBacktestStats:
     max_leverage: float | None
     total_fees_usd: float
     total_funding_usd: float
+    position_win_rate_pct: float | None = None
 
-    @property
-    def win_rate(self) -> float | None:
-        return self.win_rate_pct
+    win_rate: float | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "win_rate", self.win_rate_pct)
 
 
 @dataclass
@@ -278,8 +283,9 @@ class DataframeBacktestResult:
 def _to_float(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
-    if isinstance(val, (int, float)):
-        return float(val) if math.isfinite(val) else None
+    if isinstance(val, (Real, Decimal)):
+        n = float(val)
+        return n if math.isfinite(n) else None
     if isinstance(val, str):
         s = val.strip()
         if not s:
@@ -293,11 +299,14 @@ def _to_float(val: Any) -> float | None:
 
 
 def _parse_ts_ms(raw: Any, idx: int) -> int:
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
-        return int(round(raw * 1000)) if abs(raw) < 1e11 else int(round(raw))
+    if isinstance(raw, Real) and not isinstance(raw, bool) and math.isfinite(raw):
+        n = float(raw)
+        return math.floor((n * 1000 if abs(n) < 1e11 else n) + 0.5)
     if isinstance(raw, datetime):
         dt = raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
-        return int(round(dt.timestamp() * 1000))
+        return math.floor(dt.timestamp() * 1000 + 0.5)
+    if isinstance(raw, date):
+        return _parse_ts_ms(raw.isoformat(), idx)
     if hasattr(raw, "timestamp") and callable(raw.timestamp):
         return int(round(float(raw.timestamp()) * 1000))
     if isinstance(raw, str):
@@ -305,7 +314,7 @@ def _parse_ts_ms(raw: Any, idx: int) -> int:
         try:
             n = float(s)
             if math.isfinite(n):
-                return int(round(n * 1000)) if abs(n) < 1e11 else int(round(n))
+                return _parse_ts_ms(n, idx)
         except ValueError:
             pass
         try:
@@ -320,9 +329,15 @@ def _parse_ts_ms(raw: Any, idx: int) -> int:
 
 def _normalize_rows(data: Any) -> list[dict[str, Any]]:
     if isinstance(data, str):
-        reader = csv.DictReader(io.StringIO(data.strip()))
+        reader = csv.DictReader(io.StringIO(data.strip().lstrip("\ufeff")), strict=True)
+        names = [key.strip() for key in reader.fieldnames or []]
+        if not names or not all(names) or len(names) != len(set(names)):
+            raise ValueError("CSV column names must be present and unique.")
+        reader.fieldnames = names
         rows: list[dict[str, Any]] = []
         for raw_row in reader:
+            if None in raw_row or None in raw_row.values():
+                raise ValueError(f"CSV row {reader.line_num} has an incorrect number of columns.")
             clean: dict[str, Any] = {}
             for k, v in raw_row.items():
                 if k is None:
@@ -343,6 +358,12 @@ def _normalize_rows(data: Any) -> list[dict[str, Any]]:
         return list(data.to_dicts())
     if hasattr(data, "to_dict") and callable(data.to_dict):
         try:
+            if hasattr(data, "columns"):
+                if not data.columns.is_unique:
+                    raise ValueError("Dataframe columns must be unique.")
+                if (not set(_TS_KEYS).intersection(str(c).lower() for c in data.columns)
+                        and getattr(getattr(data, "index", None), "inferred_type", None) in ("datetime", "datetime64", "date")):
+                    return [dict(row, ts=ts) for ts, row in zip(data.index, data.to_dict("records"), strict=True)]
             return list(data.to_dict("records"))
         except TypeError:
             pass
@@ -352,11 +373,15 @@ def _normalize_rows(data: Any) -> list[dict[str, Any]]:
             raise ValueError("Columnar dataframe has no columns.")
         n = len(cols[0][1])
         for col, vals in cols:
-            if len(vals) != n:
+            if isinstance(vals, (str, bytes)) or len(vals) != n:
                 raise ValueError(f"Column {col!r} length {len(vals)} does not match {n}.")
         return [{col: vals[i] for col, vals in cols} for i in range(n)]
     if isinstance(data, Sequence):
-        return [dict(r) for r in data]
+        return [
+            dict(r.features, ts=r.iso, open=r.open, high=r.high, low=r.low, close=r.close, volume=r.volume)
+            if isinstance(r, DataframeBar) else dict(r)
+            for r in data
+        ]
     raise TypeError("Unsupported dataframe input: pass a DataFrame, list of dicts, columnar dict, or CSV string.")
 
 
@@ -370,22 +395,40 @@ def parse_dataframe(data: Any) -> list[DataframeBar]:
     for idx, row in enumerate(raw_rows):
         lower = {str(k).lower(): v for k, v in row.items()}
         ts_raw = next((lower[k] for k in _TS_KEYS if k in lower), None)
+        features_row = row
+        if isinstance(row.get("iso"), str) and isinstance(row.get("features"), Mapping) and ts_raw == _parse_ts_ms(row["iso"], idx):
+            ts_raw = row["iso"]
+            features_row = row["features"]
         ts = _parse_ts_ms(ts_raw, idx)
         close = _to_float(lower.get("close", lower.get("c")))
         if close is None or close <= 0:
             raise ValueError(f"Row {idx}: close price must be positive and finite.")
-        raw_open = _to_float(lower.get("open", lower.get("o")))
-        open_px = raw_open if raw_open is not None and raw_open > 0 else close
-        raw_high = _to_float(lower.get("high", lower.get("h")))
-        raw_low = _to_float(lower.get("low", lower.get("l")))
-        high = max(raw_high if raw_high is not None else close, open_px, close)
-        low = min(raw_low if raw_low is not None and raw_low > 0 else close, open_px, close)
-        volume = max(0.0, _to_float(lower.get("volume", lower.get("v"))) or 0.0)
-        features = {str(k): v for k, v in row.items() if str(k).lower() not in _STD_KEYS}
+        def field_value(key: str, fallback: float) -> float:
+            raw = lower.get(key, lower.get(key[0]))
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                return fallback
+            value = _to_float(raw)
+            if value is None or (value < 0 if key == "volume" else value <= 0):
+                raise ValueError(f"Row {idx}: invalid {key}")
+            return value
+
+        open_px = field_value("open", close)
+        high = field_value("high", max(open_px, close))
+        low = field_value("low", min(open_px, close))
+        if high < max(open_px, close) or low > min(open_px, close):
+            raise ValueError(f"Row {idx}: inconsistent OHLC range.")
+        volume = field_value("volume", 0.0)
+        features = {
+            str(k): (None if isinstance(v, Real) and not math.isfinite(v) else v)
+            for k, v in features_row.items() if str(k).lower() not in _STD_KEYS
+        }
         iso = datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
         bars.append(DataframeBar(ts=ts, iso=iso, open=open_px, high=high, low=low, close=close, volume=volume, features=features))
 
     bars.sort(key=lambda b: b.ts)
+    for prev, cur in zip(bars, bars[1:]):
+        if prev.ts == cur.ts:
+            raise ValueError(f"Duplicate timestamp {cur.iso}")
     return bars
 
 
@@ -394,23 +437,10 @@ def _detect_interval(bars: Sequence[DataframeBar]) -> tuple[str, float]:
     if not diffs:
         return "1d", 365.0
     median_ms = diffs[len(diffs) // 2]
-    mins = median_ms / 60_000.0
-    bars_per_year = max(1.0, (365.25 * 86_400_000.0) / median_ms)
-    if mins <= 1.5:
-        return "1m", bars_per_year
-    if mins <= 7:
-        return "5m", bars_per_year
-    if mins <= 20:
-        return "15m", bars_per_year
-    if mins <= 40:
-        return "30m", bars_per_year
-    if mins <= 90:
-        return "1h", bars_per_year
-    if mins <= 300:
-        return "4h", bars_per_year
-    if mins <= 1800:
-        return "1d", 365.0
-    return "1w", 52.0
+    bars_per_year = max(1.0, 365.25 * 86_400_000 / median_ms)
+    units = ((604800000, "w"), (86400000, "d"), (3600000, "h"), (60000, "m"), (1000, "s"), (1, "ms"))
+    unit, label = next((ms, name) for ms, name in units if median_ms % ms == 0)
+    return f"{median_ms // unit}{label}", bars_per_year
 
 
 def _read_col(bar: DataframeBar, col: str) -> float | None:
@@ -471,20 +501,66 @@ def _compute_causal_atr(bars: Sequence[DataframeBar], period: int, atr_column: s
     return out
 
 
+def _number(name: str, value: Any, low: float = math.ulp(0.0), high: float = math.inf, *, integer: bool = False) -> None:
+    if value is None:
+        return
+    if (not isinstance(value, Real) or isinstance(value, bool) or not math.isfinite(value)
+            or not low <= value <= high or (integer and not isinstance(value, int))):
+        raise ValueError(f"Invalid {name}. Check the allowed range and units.")
+
+
+def _check_tier(tier: FeeTier | None) -> None:
+    if tier not in (None, "maker", "taker"):
+        raise ValueError("Expected maker or taker fee tier.")
+
+
+def _validate_order(order: Mapping[str, Any]) -> None:
+    def opt(name: str) -> Any:
+        head, *tail = name.split("_")
+        return _pick_opt(order, name, head + "".join(w.title() for w in tail))
+
+    _number("size_pct", opt("size_pct"), 0.01, 100)
+    _number("size_usd", opt("size_usd"))
+    _number("leverage", opt("leverage"), 0.1, 200)
+    _number("pct", opt("pct"), 0.01, 100)
+    _number("pct_of_initial", opt("pct_of_initial"), 0.01, 100)
+    if opt("pct") is not None and opt("pct_of_initial") is not None:
+        raise ValueError("Choose pct or pct_of_initial.")
+    _check_tier(opt("fee_tier"))
+    if opt("order_type") not in (None, "limit", "market"):
+        raise ValueError("Invalid order_type.")
+    _number("hold_bars", opt("hold_bars"), 1, integer=True)
+    _number("breakeven_offset_pct", opt("breakeven_offset_pct"), -100, 100)
+    for key in ("stop_loss_price", "take_profit_price", "stop_loss_pct", "take_profit_pct", "stop_loss_atr",
+                "take_profit_atr", "trailing_stop_pct", "trailing_stop_atr", "trailing_activation_pct", "breakeven_trigger_pct"):
+        _number(key, opt(key))
+
+
 def _coerce_target(item: TakeProfitTarget | Mapping[str, Any]) -> TakeProfitTarget:
     if isinstance(item, TakeProfitTarget):
-        return item
-    return TakeProfitTarget(
-        close_pct=float(item.get("close_pct", item.get("closePct", 100.0))),
-        profit_pct=_to_float(item.get("profit_pct", item.get("profitPct"))),
-        atr_multiple=_to_float(item.get("atr_multiple", item.get("atrMultiple"))),
-        price=_to_float(item.get("price")),
-        of_initial=bool(item.get("of_initial", item.get("ofInitial", False))),
-        move_stop_to_breakeven=bool(item.get("move_stop_to_breakeven", item.get("moveStopToBreakeven", False))),
-        activate_trailing_stop=bool(item.get("activate_trailing_stop", item.get("activateTrailingStop", False))),
-        fee_tier=item.get("fee_tier", item.get("feeTier")),
-        reason=item.get("reason"),
-    )
+        target = item
+    else:
+        amount = _pick_opt(item, "close_pct", "closePct")
+        if amount is None:
+            raise ValueError("Missing target close_pct.")
+        target = TakeProfitTarget(
+            close_pct=amount,
+            profit_pct=_pick_opt(item, "profit_pct", "profitPct"),
+            atr_multiple=_pick_opt(item, "atr_multiple", "atrMultiple"),
+            price=item.get("price"),
+            of_initial=_pick_opt(item, "of_initial", "ofInitial", False),
+            move_stop_to_breakeven=_pick_opt(item, "move_stop_to_breakeven", "moveStopToBreakeven", False),
+            activate_trailing_stop=_pick_opt(item, "activate_trailing_stop", "activateTrailingStop", False),
+            fee_tier=_pick_opt(item, "fee_tier", "feeTier"),
+            reason=item.get("reason"),
+        )
+    levels = [v for v in (target.profit_pct, target.atr_multiple, target.price) if v is not None]
+    if len(levels) != 1 or target.close_pct is None:
+        raise ValueError("Each target needs close_pct and exactly one of price, profit_pct or atr_multiple.")
+    _number("target price or distance", levels[0])
+    _number("close_pct", target.close_pct, 0.01, 100)
+    _check_tier(target.fee_tier)
+    return target
 
 
 def _normalize_signal(action: Any) -> dict[str, Any] | None:
@@ -560,6 +636,7 @@ def backtest_dataframe(
     slippage_bps: float = 0.0,
     funding_rate_bps: float = 0.0,
     funding_rate_column: str | None = None,
+    funding_price_column: str | None = None,
     funding_rate_unit: FundingRateUnit = "decimal",
     funding_interval_hours: float = 8.0,
     take_profit_pct: float | None = None,
@@ -585,19 +662,53 @@ def backtest_dataframe(
 ) -> DataframeBacktestResult:
     """Run a strictly causal backtest on a custom dataframe and return metrics + Defiance visual exporters."""
     bars = parse_dataframe(dataframe)
-    if initial_cash <= 0:
-        raise ValueError("initial_cash must be positive.")
-    default_size_pct = min(100.0, max(0.01, float(size_pct)))
-    default_leverage = max(0.1, float(leverage))
-    base_fee_bps = max(0.0, float(fee_bps))
-    eff_maker_bps = max(0.0, float(maker_fee_bps)) if maker_fee_bps is not None else base_fee_bps
-    eff_taker_bps = max(0.0, float(taker_fee_bps)) if taker_fee_bps is not None else base_fee_bps
-    eff_tp_tier: FeeTier = tp_fee_tier if tp_fee_tier is not None else ("maker" if maker_fee_bps is not None else exit_fee_tier)
-    slippage_bps = max(0.0, float(slippage_bps))
-    const_funding_bps = float(funding_rate_bps) if math.isfinite(funding_rate_bps) else 0.0
-    funding_interval_hours = max(0.25, float(funding_interval_hours))
-    funding_interval_ms = int(round(funding_interval_hours * 3_600_000.0))
-    mm_rate = max(0.0, float(maintenance_margin_pct) / 100.0)
+    if sum(x is not None for x in (strategy, signal_column, rule)) != 1:
+        raise ValueError("Provide exactly one of strategy, signal_column or rule.")
+    _validate_order(locals())
+    _number("initial_cash", initial_cash)
+    for bps in (fee_bps, maker_fee_bps, taker_fee_bps):
+        _number("fee_bps", bps, 0, 10_000)
+    for tier in (entry_fee_tier, exit_fee_tier, tp_fee_tier):
+        _check_tier(tier)
+    _number("slippage_bps", slippage_bps, 0, 10_000)
+    if slippage_bps == 10_000:
+        raise ValueError("Slippage must be below 10,000 bps.")
+    _number("funding_rate_bps", funding_rate_bps, -math.inf)
+    _number("funding_interval_hours", funding_interval_hours, 0.25, (2**53 - 1) / 3_600_000)
+    _number("maintenance_margin_pct", maintenance_margin_pct, 0, 50)
+    _number("atr_period", atr_period, 1, integer=True)
+    _number("walk_forward_folds", walk_forward_folds, 0, integer=True)
+    if fill_on not in ("close", "next_open") or funding_rate_unit not in ("bps", "decimal", "pct"):
+        raise ValueError("Invalid fill_on or funding_rate_unit.")
+    names = [signal_column, leverage_column, atr_column, funding_rate_column, funding_price_column]
+    if rule is not None:
+        _validate_order(rule)
+        ops = (">", ">=", "<", "<=", "cross_above", "cross_below")
+        if (not rule.get("column") or rule.get("operator") not in ops or _to_float(rule.get("threshold")) is None
+                or rule.get("side", "long") not in ("long", "short")):
+            raise ValueError("Invalid entry rule.")
+        names.append(rule["column"])
+        ex_col = _pick_opt(rule, "exit_column", "exitColumn")
+        ex_op = _pick_opt(rule, "exit_operator", "exitOperator")
+        ex_thr = _pick_opt(rule, "exit_threshold", "exitThreshold")
+        if any(v is not None for v in (ex_col, ex_op, ex_thr)):
+            if not ex_col or ex_op not in ops or _to_float(ex_thr) is None:
+                raise ValueError("Provide exit_column, exit_operator and exit_threshold together.")
+            names.append(ex_col)
+    for column in names:
+        if column is None:
+            continue
+        standard = column != signal_column and column.lower() in _STD_KEYS and column.lower() not in _TS_KEYS
+        if not column.strip() or (not standard and not any(column in b.features for b in bars)):
+            raise ValueError(f"Unknown dataframe column: {column}")
+    default_size_pct = float(size_pct)
+    default_leverage = float(leverage)
+    eff_maker_bps = float(maker_fee_bps if maker_fee_bps is not None else fee_bps)
+    eff_taker_bps = float(taker_fee_bps if taker_fee_bps is not None else fee_bps)
+    eff_tp_tier: FeeTier = tp_fee_tier if tp_fee_tier is not None else ("maker" if maker_fee_bps is not None else "taker")
+    const_funding_bps = float(funding_rate_bps)
+    funding_interval_ms = math.floor(funding_interval_hours * 3_600_000 + 0.5)
+    mm_rate = maintenance_margin_pct / 100
     atr_series = _compute_causal_atr(bars, atr_period, atr_column)
     default_targets = [_coerce_target(t) for t in (take_profit_targets or ())]
 
@@ -613,20 +724,20 @@ def backtest_dataframe(
 
         def _col_fn(bar: DataframeBar, _ctx: StrategyContext) -> Any:
             raw = bar.features.get(col)
-            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                if raw > 0:
-                    return {"side": "long", "reason": f"{col} = {raw}"}
-                if raw < 0:
-                    return {"side": "short", "reason": f"{col} = {raw}"}
-                return {"side": "close", "reason": f"{col} = 0"}
+            numeric = _to_float(raw)
+            if numeric is not None:
+                side = "long" if numeric > 0 else "short" if numeric < 0 else "close"
+                return {"side": side, "reason": f"{col} = {raw}"}
             if isinstance(raw, str):
                 s = raw.strip().lower()
-                if s in ("buy", "long", "1"):
+                if s in ("buy", "long"):
                     return {"side": "long", "reason": f"{col} = {raw}"}
-                if s in ("sell", "short", "-1"):
+                if s in ("sell", "short"):
                     return {"side": "short", "reason": f"{col} = {raw}"}
-                if s in ("close", "flat", "exit", "0"):
+                if s in ("close", "flat", "exit"):
                     return {"side": "close", "reason": f"{col} = {raw}"}
+                if s and s != "hold":
+                    raise ValueError(f"Unknown signal in {col} at {bar.iso}")
             return None
 
         strat_fn = _col_fn
@@ -664,8 +775,10 @@ def backtest_dataframe(
     cash = float(initial_cash)
     position: OpenPositionState | None = None
     remaining_entry_fee = 0.0
-    pos_targets: list[TakeProfitTarget] = []
-    hit_targets: set[int] = set()
+    pos_targets: list[tuple[float, int, TakeProfitTarget]] = []
+    next_target = 0
+    trailing_price: float | None = None
+    wait_for_target = False
     pending: dict[str, Any] | None = None
     total_fees = 0.0
     total_funding = 0.0
@@ -675,6 +788,7 @@ def backtest_dataframe(
     equity_curve: list[tuple[str, float]] = []
     benchmark_curve: list[tuple[str, float]] = []
     first_close = bars[0].close
+    actual_sizing = None
 
     def fee_rate(tier: FeeTier) -> float:
         return (eff_maker_bps if tier == "maker" else eff_taker_bps) / 10_000.0
@@ -697,35 +811,43 @@ def backtest_dataframe(
         d = 1.0 if (side == "long" and is_entry) or (side == "short" and not is_entry) else -1.0
         return raw_px * (1.0 + d * (slippage_bps / 10_000.0))
 
-    def read_funding_decimal(bar: DataframeBar) -> float:
+    def accrue_funding(pos: OpenPositionState, prev: DataframeBar, bar: DataframeBar) -> None:
+        # The carried position pays before any open fill, reduction or reversal.
+        count = bar.ts // funding_interval_ms - prev.ts // funding_interval_ms
+        if not count or not (funding_rate_column or const_funding_bps):
+            return
+        on_boundary = bar.ts % funding_interval_ms == 0
+        if (funding_rate_column or funding_price_column) and (not on_boundary or count != 1):
+            raise ValueError("Provide one row per UTC funding boundary when using settlement columns.")
+        rate = const_funding_bps / 10_000.0
         if funding_rate_column:
             raw = _read_col(bar, funding_rate_column)
-            if raw is not None:
-                if funding_rate_unit == "bps":
-                    return raw / 10_000.0
-                if funding_rate_unit == "pct":
-                    return raw / 100.0
-                return raw
-        return const_funding_bps / 10_000.0
+            if raw is None:
+                raise ValueError(f"Missing funding rate at {bar.iso}")
+            rate = raw / {"decimal": 1, "pct": 100, "bps": 10_000}[funding_rate_unit]
+        current = _read_col(bar, funding_price_column) if funding_price_column else bar.open
+        if current is None or current <= 0:
+            raise ValueError(f"Invalid funding price at {bar.iso}")
+        marks = (count - 1) * prev.close + current if on_boundary else count * prev.close
+        direction = 1 if pos.side == "long" else -1
+        pos.accrued_funding_usd += direction * (pos.notional_usd / pos.entry_price) * marks * rate
 
     def calc_liq_price(pos: OpenPositionState) -> float | None:
         if not enable_liquidation or pos.leverage <= 1.0 or pos.notional_usd <= 0.0:
             return None
         d = 1.0 if pos.side == "long" else -1.0
         eff_margin = pos.size_usd - pos.accrued_funding_usd
-        liq_move = (eff_margin / pos.notional_usd) - mm_rate
-        if liq_move <= 0.0:
-            return pos.entry_price
-        px = pos.entry_price * (1.0 - d * liq_move)
+        # Margin plus signed P&L equals maintenance on marked notional.
+        px = pos.entry_price * (1 - d * eff_margin / pos.notional_usd) / (1 - d * mm_rate)
         return px if px > 0.0 else None
 
-    def calc_effective_stop(pos: OpenPositionState, bar_atr: float | None) -> tuple[float, str] | None:
+    def calc_effective_stop(pos: OpenPositionState) -> tuple[float, str] | None:
         d = 1.0 if pos.side == "long" else -1.0
         cands: list[tuple[float, str]] = []
         if pos.stop_loss_price is not None and pos.stop_loss_price > 0:
             cands.append((pos.stop_loss_price, "stop_loss"))
         if pos.stop_loss_pct is not None and pos.stop_loss_pct > 0:
-            p = pos.entry_price * (1.0 - d * (pos.stop_loss_pct / 100.0))
+            p = pos.entry_price - d * pos.entry_price * pos.stop_loss_pct / 100
             if p > 0:
                 cands.append((p, "stop_loss"))
         if pos.breakeven_active:
@@ -733,14 +855,8 @@ def backtest_dataframe(
             p = pos.entry_price * (1.0 + d * (off / 100.0))
             if p > 0:
                 cands.append((p, "breakeven_stop"))
-        if pos.trailing_active and pos.trailing_stop_pct is not None and pos.trailing_stop_pct > 0:
-            p = pos.high_water_price * (1.0 - pos.trailing_stop_pct / 100.0) if pos.side == "long" else pos.low_water_price * (1.0 + pos.trailing_stop_pct / 100.0)
-            if p > 0:
-                cands.append((p, "trailing_stop"))
-        if pos.trailing_active and pos.trailing_stop_atr is not None and pos.trailing_stop_atr > 0 and bar_atr and bar_atr > 0:
-            p = pos.high_water_price - pos.trailing_stop_atr * bar_atr if pos.side == "long" else pos.low_water_price + pos.trailing_stop_atr * bar_atr
-            if p > 0:
-                cands.append((p, "trailing_stop"))
+        if pos.trailing_active and trailing_price is not None:
+            cands.append((trailing_price, "trailing_stop"))
         if not cands:
             return None
         return max(cands, key=lambda c: c[0]) if pos.side == "long" else min(cands, key=lambda c: c[0])
@@ -751,7 +867,7 @@ def backtest_dataframe(
         if pos.take_profit_price is not None and pos.take_profit_price > 0:
             cands.append(pos.take_profit_price)
         if pos.take_profit_pct is not None and pos.take_profit_pct > 0:
-            p = pos.entry_price * (1.0 + d * (pos.take_profit_pct / 100.0))
+            p = pos.entry_price + d * pos.entry_price * pos.take_profit_pct / 100
             if p > 0:
                 cands.append(p)
         if not cands:
@@ -759,9 +875,26 @@ def backtest_dataframe(
         return min(cands) if pos.side == "long" else max(cands)
 
     def sync_pos(pos: OpenPositionState, bar_atr: float | None) -> None:
-        st = calc_effective_stop(pos, bar_atr)
+        nonlocal trailing_price
+        if pos.trailing_active:
+            long = pos.side == "long"
+            peak = pos.high_water_price if long else pos.low_water_price
+            distance = min(
+                peak * pos.trailing_stop_pct / 100 if pos.trailing_stop_pct else math.inf,
+                pos.trailing_stop_atr * bar_atr if pos.trailing_stop_atr and bar_atr else math.inf,
+            )
+            price = peak + (-distance if long else distance)
+            if math.isfinite(price) and price > 0:
+                trailing_price = (max if long else min)(price, trailing_price if trailing_price is not None else price)
+        st = calc_effective_stop(pos)
         pos.current_stop_price = st[0] if st else None
-        pos.current_take_profit_price = calc_effective_tp(pos)
+        full = calc_effective_tp(pos)
+        if next_target < len(pos_targets):
+            level = pos_targets[next_target][0]
+            nearest = min if pos.side == "long" else max
+            pos.current_take_profit_price = level if full is None else nearest(full, level)
+        else:
+            pos.current_take_profit_price = full
         pos.liquidation_price = calc_liq_price(pos)
         pos.remaining_pct = max(0.0, min(100.0, (pos.size_usd / pos.initial_size_usd) * 100.0)) if pos.initial_size_usd > 0 else 0.0
 
@@ -774,7 +907,7 @@ def backtest_dataframe(
         tier: FeeTier,
         override_trigger: str | None = None,
     ) -> None:
-        nonlocal cash, position, remaining_entry_fee, pos_targets, hit_targets, total_fees, total_funding, next_id
+        nonlocal cash, position, remaining_entry_fee, total_fees, total_funding, next_id
         if position is None:
             return
         frac = min(1.0, max(0.0, frac_of_remaining))
@@ -791,14 +924,12 @@ def backtest_dataframe(
         closed_funding = position.accrued_funding_usd * actual_frac
         closed_pct = (closed_size / position.initial_size_usd) * 100.0 if position.initial_size_usd > 0 else 100.0
 
+        exit_fee = closed_notional * (epx / position.entry_price) * fee_rate(tier)
         if reason == "liquidation":
-            exit_fee = closed_notional * fee_rate("taker")
             net_pnl = -(closed_size + closed_entry_fee)
         else:
             gross_ret = ((epx - position.entry_price) / position.entry_price) * d
             gross_pnl = closed_notional * gross_ret
-            exit_notional = max(0.0, closed_notional + gross_pnl)
-            exit_fee = exit_notional * fee_rate(tier)
             released = max(0.0, closed_size + gross_pnl - closed_funding - exit_fee)
             cash += released
             net_pnl = released - closed_size - closed_entry_fee
@@ -808,13 +939,15 @@ def backtest_dataframe(
         tot_fee = closed_entry_fee + exit_fee
         ret_pct = (net_pnl / closed_size) * 100.0 if closed_size > 0 else 0.0
 
+        if not all(math.isfinite(v) for v in (epx, net_pnl, ret_pct, total_fees, total_funding, cash)):
+            raise ValueError(f"Dataframe arithmetic overflow at {bar.iso}")
         trades.append(
             DataframeTrade(
                 id=next_id,
                 position_id=position.position_id,
                 side=position.side,
                 is_partial=not is_full,
-                closed_pct=round(closed_pct, 2),
+                closed_pct=closed_pct,
                 entry_ts=position.entry_ts,
                 entry_iso=position.entry_iso,
                 exit_ts=bar.ts,
@@ -839,15 +972,13 @@ def backtest_dataframe(
         if is_full:
             position = None
             remaining_entry_fee = 0.0
-            pos_targets = []
-            hit_targets = set()
         else:
             position.size_usd = max(0.0, position.size_usd - closed_size)
             position.notional_usd = max(0.0, position.notional_usd - closed_notional)
             remaining_entry_fee = max(0.0, remaining_entry_fee - closed_entry_fee)
             position.accrued_funding_usd -= closed_funding
             position.partial_exits_count += 1
-            sync_pos(position, atr_series[idx])
+            sync_pos(position, None)
 
     def update_pos(pos: OpenPositionState, order: Mapping[str, Any], bar_atr: float | None) -> None:
         d = 1.0 if pos.side == "long" else -1.0
@@ -863,6 +994,8 @@ def backtest_dataframe(
         be_trig = _to_float(_pick_opt(order, "breakeven_trigger_pct", "breakevenTriggerPct"))
         be_off = _to_float(_pick_opt(order, "breakeven_offset_pct", "breakevenOffsetPct"))
         hb = _pick_opt(order, "hold_bars", "holdBars")
+        if not bar_atr and (sl_atr or tp_atr or tr_atr):
+            raise ValueError("ATR required when updating an ATR-based exit.")
         if sl_px is not None:
             pos.stop_loss_price = sl_px
         if tp_px is not None:
@@ -877,14 +1010,12 @@ def backtest_dataframe(
             pos.take_profit_price = max(1e-9, pos.entry_price + d * tp_atr * bar_atr)
         if tr_pct is not None:
             pos.trailing_stop_pct = tr_pct
-            if pos.trailing_activation_pct is None:
-                pos.trailing_active = True
         if tr_atr is not None:
             pos.trailing_stop_atr = tr_atr
-            if pos.trailing_activation_pct is None:
-                pos.trailing_active = True
         if tr_act is not None:
             pos.trailing_activation_pct = tr_act
+        if (tr_pct or tr_atr) and not pos.trailing_activation_pct and not wait_for_target:
+            pos.trailing_active = True
         if be_trig is not None:
             pos.breakeven_trigger_pct = be_trig
         if be_off is not None:
@@ -896,29 +1027,35 @@ def backtest_dataframe(
         sync_pos(pos, bar_atr)
 
     def open_pos(bar: DataframeBar, idx: int, raw_entry: float, order: Mapping[str, Any]) -> None:
-        nonlocal cash, position, remaining_entry_fee, pos_targets, hit_targets, total_fees, next_pos_id
+        nonlocal cash, position, remaining_entry_fee, pos_targets, next_target, total_fees, next_pos_id
+        nonlocal trailing_price, wait_for_target, actual_sizing
         side = order["side"]
         if side not in ("long", "short") or cash <= 0:
             return
-        col_lev = _read_col(bar, leverage_column) if leverage_column else None
-        ord_lev = _to_float(order.get("leverage"))
-        lev = max(0.1, ord_lev if ord_lev is not None and ord_lev > 0 else (col_lev if col_lev is not None and col_lev > 0 else default_leverage))
+        decision = idx - 1 if fill_on == "next_open" else idx
+        lev = _to_float(order.get("leverage"))
+        if lev is None:
+            lev = _read_col(bars[decision], leverage_column) if leverage_column else default_leverage
+        if lev is None or not 0.1 <= lev <= 200:
+            raise ValueError(f"Expected leverage between 0.1 and 200 on the signal row at {bars[decision].iso}")
         tier = resolve_tier(order, entry_fee_tier)
         ef_rate = fee_rate(tier)
         epx = exec_px(raw_entry, side, True, tier)
 
-        req_usd = _to_float(_pick_opt(order, "size_usd", "sizeUsd", size_usd))
-        if req_usd is not None and req_usd > 0:
-            alloc = min(cash, req_usd)
-        else:
-            spct = min(100.0, max(0.01, _to_float(_pick_opt(order, "size_pct", "sizePct")) or default_size_pct))
-            alloc = cash * (spct / 100.0)
+        order_pct = _to_float(_pick_opt(order, "size_pct", "sizePct"))
+        req_usd = _to_float(_pick_opt(order, "size_usd", "sizeUsd", size_usd if order_pct is None else None))
+        pct = order_pct if order_pct is not None else default_size_pct
+        alloc = min(cash, req_usd) if req_usd is not None else cash * (pct / 100)
         if alloc <= 0:
             return
+        label = f"${alloc:.8g}" if req_usd is not None else f"{pct:g}%"
+        actual_sizing = label if actual_sizing is None or actual_sizing == label else "variable"
 
         sz = alloc / (1.0 + lev * ef_rate)
         notional = sz * lev
         efee = alloc - sz
+        if not math.isfinite(notional) or not (epx > 0 and math.isfinite(epx)):
+            raise ValueError(f"Invalid entry price or notional at {bar.iso}")
         if sz <= 0:
             return
         cash = max(0.0, cash - alloc)
@@ -926,7 +1063,7 @@ def backtest_dataframe(
         remaining_entry_fee = efee
 
         d = 1.0 if side == "long" else -1.0
-        bar_atr = atr_series[idx]
+        bar_atr = atr_series[idx - 1 if fill_on == "next_open" else idx]
         sl_atr = _to_float(_pick_opt(order, "stop_loss_atr", "stopLossAtr", stop_loss_atr))
         tp_atr = _to_float(_pick_opt(order, "take_profit_atr", "takeProfitAtr", take_profit_atr))
         init_sl_px = _to_float(_pick_opt(order, "stop_loss_price", "stopLossPrice"))
@@ -941,8 +1078,22 @@ def backtest_dataframe(
         tr_act = _to_float(_pick_opt(order, "trailing_activation_pct", "trailingActivationPct", trailing_activation_pct))
         has_trail = bool((tr_pct and tr_pct > 0) or (tr_atr and tr_atr > 0))
         raw_t = _pick_opt(order, "take_profit_targets", "takeProfitTargets")
-        pos_targets = [_coerce_target(t) for t in raw_t] if raw_t else list(default_targets)
-        hit_targets = set()
+        targets = [_coerce_target(t) for t in raw_t] if raw_t is not None else default_targets
+        if not bar_atr and (sl_atr or tp_atr or tr_atr or any(t.atr_multiple for t in targets)):
+            raise ValueError("ATR required at signal time. Supply warmup bars or wait for ctx.atr.")
+        pos_targets = []
+        for n, target in enumerate(targets):
+            level = target.price
+            if level is None:
+                distance = target.atr_multiple * bar_atr if target.atr_multiple and bar_atr else epx * (target.profit_pct or 0) / 100
+                level = epx + d * distance
+            if not math.isfinite(level) or level <= 0 or d * (level - epx) <= 0:
+                raise ValueError("Take-profit targets must be on the profitable side of the entry price.")
+            pos_targets.append((level, n, target))
+        pos_targets.sort(key=lambda target: d * target[0])
+        next_target = 0
+        trailing_price = None
+        wait_for_target = any(t.activate_trailing_stop for t in targets)
 
         position = OpenPositionState(
             position_id=next_pos_id,
@@ -961,7 +1112,7 @@ def backtest_dataframe(
             high_water_price=epx,
             low_water_price=epx,
             breakeven_active=False,
-            trailing_active=has_trail and not (tr_act and tr_act > 0),
+            trailing_active=has_trail and not tr_act and not wait_for_target,
             take_profit_pct=_to_float(_pick_opt(order, "take_profit_pct", "takeProfitPct", take_profit_pct)),
             stop_loss_pct=_to_float(_pick_opt(order, "stop_loss_pct", "stopLossPct", stop_loss_pct)),
             stop_loss_price=init_sl_px,
@@ -985,7 +1136,7 @@ def backtest_dataframe(
         return max(0.0, cash + max(0.0, position.size_usd + unr - position.accrued_funding_usd))
 
     def exec_order(bar: DataframeBar, idx: int, px: float, order: Mapping[str, Any]) -> None:
-        bar_atr = atr_series[idx]
+        bar_atr = atr_series[idx - 1 if fill_on == "next_open" else idx]
         if order["side"] == "update":
             if position is not None:
                 update_pos(position, order, bar_atr)
@@ -1017,93 +1168,81 @@ def backtest_dataframe(
             reduce_pos(bar, idx, px, 1.0, "flip", resolve_tier(order, exit_fee_tier))
         open_pos(bar, idx, px, order)
 
+    def reached(move: float, level: float) -> bool:
+        return move >= -math.ulp(1.0) * 4 * level
+
+    def check_downside(bar: DataframeBar, idx: int, at_open: bool) -> None:
+        if position is None:
+            return
+        d = 1 if position.side == "long" else -1
+        price = bar.open if at_open else (bar.low if d == 1 else bar.high)
+        liq = calc_liq_price(position)
+        stop = calc_effective_stop(position)
+        # Gaps can skip a stop. On continuous moves the nearer barrier executes first.
+        if liq is not None and reached(d * (liq - price), liq) and (at_open or not stop or d * (liq - stop[0]) >= 0):
+            reduce_pos(bar, idx, bar.open if at_open else liq, 1, "liquidation", "taker")
+        elif stop and reached(d * (stop[0] - price), stop[0]):
+            reduce_pos(bar, idx, bar.open if at_open else stop[0], 1, stop[1], exit_fee_tier)
+
+    def check_profits(bar: DataframeBar, idx: int, at_open: bool) -> None:
+        nonlocal next_target
+        while position is not None:
+            d = 1 if position.side == "long" else -1
+            price = bar.open if at_open else (bar.high if d == 1 else bar.low)
+            full = calc_effective_tp(position)
+            step = pos_targets[next_target] if next_target < len(pos_targets) else None
+            if full is not None and (not step or d * (full - step[0]) < 0):
+                if reached(d * (price - full), full):
+                    reduce_pos(bar, idx, bar.open if at_open else full, 1, "take_profit", eff_tp_tier)
+                break
+            if not step or not reached(d * (price - step[0]), step[0]):
+                break
+            level, index, target = step
+            next_target += 1
+            frac = target.close_pct / 100 * (position.initial_size_usd / position.size_usd if target.of_initial else 1)
+            reduce_pos(bar, idx, bar.open if at_open else level, frac,
+                       "take_profit" if frac >= 0.999999 else "partial_exit", target.fee_tier or eff_tp_tier,
+                       target.reason or f"TP{index + 1} hit")
+            if position is None:
+                break
+            if target.move_stop_to_breakeven:
+                position.breakeven_active = True
+            if target.activate_trailing_stop:
+                position.trailing_active = True
+            sync_pos(position, atr_series[idx - 1] if idx else None)
+
     for i, bar in enumerate(bars):
         bar_atr = atr_series[i]
-        if pending is not None and fill_on == "next_open":
+        if position is not None and i > 0:
+            accrue_funding(position, bars[i - 1], bar)
+            sync_pos(position, None)
+            check_downside(bar, i, True)
+            if position and fill_on == "next_open" and position.hold_bars and i - position.entry_index >= position.hold_bars:
+                reduce_pos(bar, i, bar.open, 1, "hold_limit", exit_fee_tier)
+        if pending is not None:
             exec_order(bar, i, bar.open, pending)
             pending = None
+            check_downside(bar, i, True)
 
-        if position is not None and i > position.entry_index:
-            crossings = (bar.ts // funding_interval_ms) - (bars[i - 1].ts // funding_interval_ms)
-            if crossings > 0:
-                rate = read_funding_decimal(bar)
-                if rate != 0.0:
-                    d = 1.0 if position.side == "long" else -1.0
-                    position.accrued_funding_usd += position.notional_usd * rate * d * crossings
-                    sync_pos(position, bar_atr)
+        # Honor prices already reached at the open. Unknown intrabar ordering is adverse first.
+        check_profits(bar, i, True)
+        check_downside(bar, i, False)
+        check_profits(bar, i, False)
 
-        if position is not None:
-            d = 1.0 if position.side == "long" else -1.0
-            liq_px = calc_liq_price(position)
-            is_liq = liq_px is not None and ((position.side == "long" and bar.low <= liq_px) or (position.side == "short" and bar.high >= liq_px))
-            if is_liq and liq_px is not None:
-                exec_liq = min(bar.open, liq_px) if position.side == "long" else max(bar.open, liq_px)
-                reduce_pos(bar, i, exec_liq, 1.0, "liquidation", "taker")
-            else:
-                eff_stop = calc_effective_stop(position, bar_atr)
-                stop_hit = eff_stop is not None and ((position.side == "long" and bar.low <= eff_stop[0]) or (position.side == "short" and bar.high >= eff_stop[0]))
-                if stop_hit and eff_stop is not None:
-                    exec_sl = min(bar.open, eff_stop[0]) if position.side == "long" else max(bar.open, eff_stop[0])
-                    reduce_pos(bar, i, exec_sl, 1.0, eff_stop[1], exit_fee_tier)
-                else:
-                    if position is not None and pos_targets:
-                        for t_idx, target in enumerate(pos_targets):
-                            if position is None:
-                                break
-                            if t_idx in hit_targets:
-                                continue
-                            t_px: float | None = None
-                            if target.price is not None and target.price > 0:
-                                t_px = target.price
-                            elif target.atr_multiple is not None and target.atr_multiple > 0 and bar_atr and bar_atr > 0:
-                                t_px = position.entry_price + d * target.atr_multiple * bar_atr
-                            elif target.profit_pct is not None and target.profit_pct > 0:
-                                t_px = position.entry_price * (1.0 + d * (target.profit_pct / 100.0))
-                            if t_px is None or t_px <= 0:
-                                continue
-                            hit_t = bar.high >= t_px if position.side == "long" else bar.low <= t_px
-                            if not hit_t:
-                                continue
-                            hit_targets.add(t_idx)
-                            exec_tp = max(bar.open, t_px) if position.side == "long" else min(bar.open, t_px)
-                            frac = min(1.0, max(0.0, target.close_pct / 100.0))
-                            if target.of_initial and position.size_usd > 0:
-                                frac = min(1.0, (position.initial_size_usd * (target.close_pct / 100.0)) / position.size_usd)
-                            reduce_pos(
-                                bar,
-                                i,
-                                exec_tp,
-                                frac,
-                                "take_profit" if frac >= 0.999999 else "partial_exit",
-                                target.fee_tier or eff_tp_tier,
-                                target.reason or f"TP{t_idx + 1} hit",
-                            )
-                            if position is not None:
-                                if target.move_stop_to_breakeven:
-                                    position.breakeven_active = True
-                                if target.activate_trailing_stop:
-                                    position.trailing_active = True
-                                sync_pos(position, bar_atr)
-
-                    if position is not None:
-                        tp_px = calc_effective_tp(position)
-                        tp_hit = tp_px is not None and ((position.side == "long" and bar.high >= tp_px) or (position.side == "short" and bar.low <= tp_px))
-                        if tp_hit and tp_px is not None:
-                            exec_tp = max(bar.open, tp_px) if position.side == "long" else min(bar.open, tp_px)
-                            reduce_pos(bar, i, exec_tp, 1.0, "take_profit", eff_tp_tier)
-                        elif position.hold_bars and position.hold_bars > 0 and i - position.entry_index >= position.hold_bars:
-                            reduce_pos(bar, i, bar.close, 1.0, "hold_limit", exit_fee_tier)
-
-                    if position is not None:
-                        position.high_water_price = max(position.high_water_price, bar.high)
-                        position.low_water_price = min(position.low_water_price, bar.low)
-                        best_px = position.high_water_price if position.side == "long" else position.low_water_price
-                        fav_pct = ((best_px - position.entry_price) / position.entry_price) * d * 100.0
-                        if not position.breakeven_active and position.breakeven_trigger_pct and position.breakeven_trigger_pct > 0 and fav_pct >= position.breakeven_trigger_pct:
-                            position.breakeven_active = True
-                        if not position.trailing_active and position.trailing_activation_pct and position.trailing_activation_pct > 0 and fav_pct >= position.trailing_activation_pct:
-                            position.trailing_active = True
-                        sync_pos(position, bar_atr)
+        if position and fill_on == "close" and position.hold_bars and i - position.entry_index >= position.hold_bars:
+            reduce_pos(bar, i, bar.close, 1, "hold_limit", exit_fee_tier)
+        elif position:
+            position.high_water_price = max(position.high_water_price, bar.high)
+            position.low_water_price = min(position.low_water_price, bar.low)
+            best = position.high_water_price if position.side == "long" else position.low_water_price
+            move = abs(best - position.entry_price) / position.entry_price * 100
+            be = position.breakeven_trigger_pct
+            trail = position.trailing_activation_pct
+            if be and reached(move - be, be):
+                position.breakeven_active = True
+            if trail and reached(move - trail, trail):
+                position.trailing_active = True
+            sync_pos(position, bar_atr)
 
         price_move_pct = (
             ((bar.close - position.entry_price) / position.entry_price) * (1.0 if position.side == "long" else -1.0) * 100.0
@@ -1115,7 +1254,7 @@ def backtest_dataframe(
             index=i,
             history=_CausalHistoryView(bars, i + 1),
             prev_bar=bars[i - 1] if i > 0 else None,
-            position=position,
+            position=replace(position) if position is not None else None,
             equity=mark_eq(bar.close),
             cash=cash,
             bars_in_position=(i - position.entry_index) if position is not None else 0,
@@ -1125,16 +1264,24 @@ def backtest_dataframe(
         )
         sig = _normalize_signal(strat_fn(bar, ctx))
         if sig is not None:
+            if strategy is not None:
+                _validate_order(sig)
             if sig["side"] == "update":
                 if position is not None:
                     update_pos(position, sig, bar_atr)
             elif fill_on == "close":
                 exec_order(bar, i, bar.close, sig)
             elif i < len(bars) - 1:
-                pending = sig
+                entry = sig["side"] in ("long", "short")
+                if not (entry and position and (position.side == sig["side"] or not allow_flip)):
+                    pending = sig
 
-        equity_curve.append((bar.iso, mark_eq(bar.close)))
-        benchmark_curve.append((bar.iso, initial_cash * (bar.close / first_close)))
+        equity = mark_eq(bar.close)
+        benchmark = initial_cash * (bar.close / first_close)
+        if not all(math.isfinite(x) for x in (equity, benchmark, total_fees, total_funding)):
+            raise ValueError(f"Dataframe arithmetic overflow at {bar.iso}")
+        equity_curve.append((bar.iso, equity))
+        benchmark_curve.append((bar.iso, benchmark))
 
     if position is not None:
         reduce_pos(bars[-1], len(bars) - 1, bars[-1].close, 1.0, "end_of_data", exit_fee_tier)
@@ -1160,7 +1307,14 @@ def backtest_dataframe(
     loss_list = [t for t in trades if t.pnl_usd <= 0]
     gross_win = sum(t.pnl_usd for t in wins_list)
     gross_loss = abs(sum(t.pnl_usd for t in loss_list))
-    pf = None if not trades else (gross_win / gross_loss if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0))
+    pf = gross_win / gross_loss if gross_loss > 0 else None
+    position_pnl: dict[int, float] = {}
+    sum_leverage = 0.0
+    for trade in trades:
+        if trade.position_id not in position_pnl:
+            sum_leverage += trade.leverage
+        position_pnl[trade.position_id] = position_pnl.get(trade.position_id, 0.0) + trade.pnl_usd
+    completed = len(position_pnl)
     span_years = max(1.0 / 365.0, (bars[-1].ts - bars[0].ts) / (365.25 * 86_400_000.0))
     ratio = end_eq / initial_cash if initial_cash > 0 else 0.0
     ann_ret = ((ratio ** (1.0 / span_years)) - 1.0) * 100.0 if ratio > 0 and span_years >= 0.25 else ret_pct / span_years
@@ -1180,7 +1334,8 @@ def backtest_dataframe(
         calmar=calmar,
         profit_factor=pf,
         closed_trades=len(trades),
-        completed_positions=len({t.position_id for t in trades}),
+        completed_positions=completed,
+        position_win_rate_pct=(sum(p > 0 for p in position_pnl.values()) / completed * 100) if completed else None,
         partial_exits=sum(1 for t in trades if t.is_partial),
         liquidations=sum(1 for t in trades if t.exit_reason == "liquidation"),
         wins=len(wins_list),
@@ -1189,7 +1344,7 @@ def backtest_dataframe(
         avg_win_pct=(sum(t.return_pct for t in wins_list) / len(wins_list)) if wins_list else None,
         avg_loss_pct=(sum(t.return_pct for t in loss_list) / len(loss_list)) if loss_list else None,
         avg_hold_bars=(sum(t.hold_bars for t in trades) / len(trades)) if trades else None,
-        avg_leverage=(sum(t.leverage for t in trades) / len(trades)) if trades else None,
+        avg_leverage=sum_leverage / completed if completed else None,
         max_leverage=max((t.leverage for t in trades), default=None),
         total_fees_usd=total_fees,
         total_funding_usd=total_funding,
@@ -1206,22 +1361,24 @@ def backtest_dataframe(
             sub_bh = benchmark_curve[s_idx : e_idx + 1]
             f_trades = [t for t in trades if bars[s_idx].ts <= t.exit_ts <= bars[e_idx].ts]
             f_wins = sum(1 for t in f_trades if t.pnl_usd > 0)
-            fpk = sub_eq[0][1]
+            eq_start = equity_curve[s_idx - 1][1] if s_idx else initial_cash
+            bh_start = benchmark_curve[s_idx - 1][1] if s_idx else initial_cash
+            fpk = eq_start
             fdd = 0.0
             for _, v in sub_eq:
                 if v > fpk:
                     fpk = v
                 if fpk > 0:
                     fdd = max(fdd, ((fpk - v) / fpk) * 100.0)
-            f_sh, _ = _sharpe_sortino(sub_eq, bars_per_year)
+            f_sh, _ = _sharpe_sortino(equity_curve[max(0, s_idx - 1):e_idx + 1], bars_per_year)
             folds.append(
                 WalkForwardFold(
                     fold=f + 1,
                     from_iso=bars[s_idx].iso,
                     through_iso=bars[e_idx].iso,
                     bars=e_idx - s_idx + 1,
-                    return_pct=((sub_eq[-1][1] - sub_eq[0][1]) / sub_eq[0][1]) * 100.0 if sub_eq[0][1] > 0 else 0.0,
-                    buy_hold_pct=((sub_bh[-1][1] - sub_bh[0][1]) / sub_bh[0][1]) * 100.0 if sub_bh[0][1] > 0 else 0.0,
+                    return_pct=((sub_eq[-1][1] - eq_start) / eq_start) * 100.0 if eq_start > 0 else 0.0,
+                    buy_hold_pct=((sub_bh[-1][1] - bh_start) / bh_start) * 100.0 if bh_start > 0 else 0.0,
                     max_drawdown_pct=fdd,
                     sharpe=f_sh,
                     trades=len(f_trades),
@@ -1231,13 +1388,14 @@ def backtest_dataframe(
 
     clean_pair = pair.strip() or "CUSTOM"
     clean_name = (name.strip() if name else f"{clean_pair} Custom Strategy")[:60]
-    fee_note = f"{eff_maker_bps:g}/{eff_taker_bps:g} bps maker/taker" if eff_maker_bps != eff_taker_bps else f"{eff_taker_bps + slippage_bps:g} bps cost"
+    fee_note = f"{eff_maker_bps:g}/{eff_taker_bps:g} bps maker/taker" if eff_maker_bps != eff_taker_bps else f"{eff_taker_bps:g} bps fees"
+    sizing = actual_sizing or (f"${size_usd:g}" if size_usd is not None else f"{default_size_pct:g}%")
     eff_lev = stats.avg_leverage if stats.avg_leverage is not None else default_leverage
     lev_note = f" at {eff_lev:.1f}x".replace(".0x", "x") if eff_lev > 1.05 else ""
     clean_desc = (
         description.strip()
         if description
-        else f"Trades {clean_pair} on {len(bars):,} {iv} bars using {strat_title} with {int(round(default_size_pct))}% sizing{lev_note} and {fee_note}."
+        else f"Trades {clean_pair} on {len(bars):,} {iv} bars using {strat_title} with {sizing} sizing{lev_note} and {fee_note}."
     )
     for ch in (":", "·", "—", "–"):
         clean_desc = clean_desc.replace(ch, " ")
@@ -1245,8 +1403,7 @@ def backtest_dataframe(
 
     sides = {t.side for t in trades}
     order_action = f"Long & short {clean_pair}" if ("long" in sides and "short" in sides) else (f"Short {clean_pair}" if "short" in sides else f"Buy {clean_pair}")
-    size_part = f"{int(round(default_size_pct))}% at {eff_lev:.1f}x".replace(".0x", "x") if eff_lev > 1.05 else f"{int(round(default_size_pct))}%"
-    order_sub_parts = [size_part]
+    order_sub_parts = [sizing + lev_note]
     if hold_bars:
         order_sub_parts.append(f"{hold_bars} bars")
     if eff_maker_bps != eff_taker_bps:

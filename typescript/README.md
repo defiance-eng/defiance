@@ -15,7 +15,7 @@ npm pack
 Install that archive in your application.
 
 ```sh
-npm install /path/to/defiance-sdk-0.1.0.tgz
+npm install /path/to/defiance-sdk-0.1.1.tgz
 ```
 
 ## Read markets
@@ -92,6 +92,10 @@ writeFileSync("report.html", res.toHtml({ theme: "dark" }));
 ```
 
 You can also pass `signalColumn` or `rule` instead of a callback. In browsers, `await res.toPngBlob({ format: "16:9" })` renders a 2x retina PNG (`2400x1350` or `1440x1800`).
+
+For perps, set `leverage` or supply `leverageColumn` on the signal row. Use `makerFeeBps` and `takerFeeBps` for separate rates. Funding defaults to zero. Supply `fundingRateBps` per interval or `fundingRateColumn` on UTC settlement rows, plus `fundingIntervalHours` and optionally `fundingPriceColumn`. A carried position pays before a next-open exit.
+
+Use `{ side: "reduce", pctOfInitial: 30 }` twice to leave 40% open. `pct` refers to the remaining amount. `stats.winRate` and `stats.winRatePct` are identical percentages per exit fill. `stats.positionWinRatePct` groups exits by position. All three are `null` without trades.
 
 ## Errors
 

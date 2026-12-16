@@ -1,0 +1,30 @@
+[package]
+name = "defiance"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Defiance Backtest — Rust-first causal backtesting framework for perpetuals, prediction markets, and custom feeds, with Quiet Ledger charts and live Defiance Studio & Venue clients."
+license = "MIT"
+repository = "https://github.com/defiance-eng/defiance-backtest"
+homepage = "https://docs.defiance.so/sdk/overview"
+keywords = ["defiance", "backtesting", "trading", "perpetuals", "quant"]
+categories = ["finance", "api-bindings"]
+
+[features]
+default = ["client"]
+client = ["dep:reqwest", "dep:tokio", "dep:futures-core", "dep:futures-util"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+futures-core = { version = "0.3", optional = true }
+futures-util = { version = "0.3", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "rustls-tls"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["time", "sync"], optional = true }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync"] }

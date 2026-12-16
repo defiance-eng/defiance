@@ -32,10 +32,16 @@ export type DataframeRowInput = Record<string, unknown>;
 /** Columnar dataframe input (e.g. `{ ts: [...], close: [...], mySignal: [...] }`). */
 export type ColumnarDataframeInput = Record<string, ReadonlyArray<unknown>>;
 
-/** Any supported dataframe representation: row records, columnar table, or CSV string. */
+// Named TypeScript interfaces don't have a string index signature. Accept them
+// via the required price column without asking callers to cast to Record.
+type PriceColumn<T> = { readonly close: T } | { readonly Close: T } | { readonly CLOSE: T }
+  | { readonly c: T } | { readonly C: T };
+
+/** Row records, parsed bars, columnar table, or CSV string. */
 export type DataframeInput =
-  | ReadonlyArray<DataframeRowInput>
+  | ReadonlyArray<DataframeRowInput | PriceColumn<unknown>>
   | ColumnarDataframeInput
+  | PriceColumn<ReadonlyArray<unknown>>
   | string;
 
 export type TradeSide = "long" | "short";
@@ -256,7 +262,7 @@ export interface DataframeBacktestOptions {
   sizeUsd?: number;
   /** Default leverage multiplier (`> 0`, e.g. `10` for 10x perps; default `1`). */
   leverage?: number;
-  /** Optional dataframe column providing per-trade leverage on entry (e.g. `"lev"`). */
+  /** Optional column read on the signal row, before the entry fill (e.g. `"lev"`). */
   leverageColumn?: string;
   /** Default fee per fill side in basis points when `makerFeeBps`/`takerFeeBps` are not set (default `5`). */
   feeBps?: number;
@@ -276,6 +282,8 @@ export interface DataframeBacktestOptions {
   fundingRateBps?: number;
   /** Optional dataframe column containing funding rates (e.g. `"funding_rate"`). */
   fundingRateColumn?: string;
+  /** Settlement oracle price on each funding timestamp. Defaults to the bar open. */
+  fundingPriceColumn?: string;
   /** Unit of `fundingRateColumn`: `"decimal"` (default, `0.0001` = 1 bp), `"pct"` (`0.01` = 1 bp), or `"bps"` (`1` = 1 bp). */
   fundingRateUnit?: FundingRateUnit;
   /** Funding settlement cadence in hours (default `8` for 8h perps; use `1` for Hyperliquid/Lighter hourly funding). */
@@ -407,6 +415,8 @@ export interface DataframeBacktestStats {
   closedTrades: number;
   /** Distinct positions closed. */
   completedPositions: number;
+  /** Win rate after summing all fills of each position, or null with no positions. */
+  positionWinRatePct: number | null;
   /** Count of partial scale-out fills. */
   partialExits: number;
   /** Count of isolated-margin liquidations. */
@@ -479,7 +489,9 @@ function parseTimestampMs(raw: unknown, rowIndex: number): number {
       const n = Number(trimmed);
       if (Number.isFinite(n)) return Math.abs(n) < 1e11 ? Math.round(n * 1000) : Math.round(n);
     }
-    const parsed = Date.parse(trimmed);
+    // A naive ISO timestamp is UTC on every host, including across DST changes.
+    const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
+    const parsed = Date.parse(naive.test(trimmed) ? trimmed.replace(" ", "T") + "Z" : trimmed);
     if (Number.isFinite(parsed)) return parsed;
   }
   throw new RangeError(`Row ${rowIndex}: invalid or missing timestamp (${String(raw)})`);
@@ -490,6 +502,7 @@ function toFiniteNumber(raw: unknown): number | null {
   if (typeof raw === "string") {
     const t = raw.trim();
     if (!t) return null;
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
     const n = Number(t);
     return Number.isFinite(n) ? n : null;
   }
@@ -523,23 +536,28 @@ function parseCsvRows(csv: string): DataframeRowInput[] {
         cur += ch;
       }
     }
+    if (inQuotes) throw new RangeError("Unclosed quote in CSV row.");
     out.push(cur.trim());
     return out;
   };
   const headers = splitCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, "").trim());
+  if (headers.some(h => !h) || new Set(headers).size !== headers.length) {
+    throw new RangeError("CSV column names must be present and unique.");
+  }
   const rows: DataframeRowInput[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cells = splitCsvLine(lines[i]);
-    const row: DataframeRowInput = {};
+    if (cells.length !== headers.length) throw new RangeError("CSV row " + i + " has an incorrect number of columns.");
+    const row: DataframeRowInput = Object.create(null);
     for (let c = 0; c < headers.length; c++) {
       const key = headers[c];
       if (!key) continue;
-      const val = (cells[c] ?? "").replace(/^"|"$/g, "").trim();
+      const val = cells[c];
       if (val === "") {
         row[key] = null;
-      } else if (val === "true" || val === "false") {
-        row[key] = val === "true";
-      } else if (!TS_KEYS.includes(key.toLowerCase() as (typeof TS_KEYS)[number]) && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(val)) {
+      } else if (/^(true|false)$/i.test(val)) {
+        row[key] = val.toLowerCase() === "true";
+      } else if (!TS_KEYS.includes(key.toLowerCase() as (typeof TS_KEYS)[number]) && toFiniteNumber(val) !== null) {
         row[key] = Number(val);
       } else {
         row[key] = val;
@@ -556,6 +574,7 @@ function normalizeToRows(input: DataframeInput): DataframeRowInput[] {
   if (input && typeof input === "object") {
     const cols = Object.entries(input as ColumnarDataframeInput);
     if (cols.length === 0) throw new RangeError("Columnar dataframe has no columns.");
+    if (!Array.isArray(cols[0][1])) throw new TypeError("Each dataframe column must be an array.");
     const length = cols[0][1].length;
     for (const [col, values] of cols) {
       if (!Array.isArray(values) || values.length !== length) {
@@ -564,7 +583,7 @@ function normalizeToRows(input: DataframeInput): DataframeRowInput[] {
     }
     const rows: DataframeRowInput[] = new Array(length);
     for (let i = 0; i < length; i++) {
-      const row: DataframeRowInput = {};
+      const row: DataframeRowInput = Object.create(null);
       for (const [col, values] of cols) row[col] = values[i];
       rows[i] = row;
     }
@@ -591,21 +610,33 @@ export function parseDataframe(input: DataframeInput): DataframeBar[] {
         break;
       }
     }
-    const ts = parseTimestampMs(tsRaw, idx);
+    const parsed = typeof row.iso === "string" && typeof row.ts === "number"
+      && Date.parse(row.iso) === row.ts && row.features !== null && typeof row.features === "object";
+    const ts = parsed ? (row.ts as number) : parseTimestampMs(tsRaw, idx);
     const close = toFiniteNumber(lowerMap.get("close") ?? lowerMap.get("c"));
     if (close === null || close <= 0) {
       throw new RangeError(`Row ${idx}: close price must be a positive finite number.`);
     }
-    const rawOpen = toFiniteNumber(lowerMap.get("open") ?? lowerMap.get("o"));
-    const open = rawOpen !== null && rawOpen > 0 ? rawOpen : close;
-    const rawHigh = toFiniteNumber(lowerMap.get("high") ?? lowerMap.get("h")) ?? Math.max(open, close);
-    const rawLow = toFiniteNumber(lowerMap.get("low") ?? lowerMap.get("l")) ?? Math.min(open, close);
-    const high = Math.max(rawHigh, open, close);
-    const low = Math.min(rawLow > 0 ? rawLow : Math.min(open, close), open, close);
-    const volume = Math.max(0, toFiniteNumber(lowerMap.get("volume") ?? lowerMap.get("v")) ?? 0);
+    const field = (key: string, fallback: number) => {
+      const raw = lowerMap.get(key) ?? lowerMap.get(key[0]);
+      if (raw === undefined || raw === null || raw === "") return fallback;
+      const value = toFiniteNumber(raw);
+      if (value === null || (key === "volume" ? value < 0 : value <= 0)) {
+        throw new RangeError("Row " + idx + ": invalid " + key);
+      }
+      return value;
+    };
+    const open = field("open", close);
+    const high = field("high", Math.max(open, close));
+    const low = field("low", Math.min(open, close));
+    if (high < Math.max(open, close) || low > Math.min(open, close)) {
+      throw new RangeError("Row " + idx + ": inconsistent OHLC range.");
+    }
+    const volume = field("volume", 0);
 
-    const features: Record<string, number | string | boolean | null> = {};
-    for (const [k, v] of Object.entries(row)) {
+    const features: DataframeBar["features"] = Object.create(null);
+    const extra = parsed ? row.features as DataframeBar["features"] : row;
+    for (const [k, v] of Object.entries(extra)) {
       if (STANDARD_KEYS.has(k.toLowerCase())) continue;
       if (typeof v === "number") features[k] = Number.isFinite(v) ? v : null;
       else if (typeof v === "boolean" || typeof v === "string" || v === null) features[k] = v;
@@ -625,6 +656,9 @@ export function parseDataframe(input: DataframeInput): DataframeBar[] {
   });
 
   bars.sort((a, b) => a.ts - b.ts);
+  for (let i = 1; i < bars.length; i++) {
+    if (bars[i - 1].ts === bars[i].ts) throw new RangeError("Duplicate timestamp " + bars[i].iso);
+  }
   return bars;
 }
 
@@ -638,18 +672,10 @@ function detectIntervalLabel(bars: DataframeBar[]): { label: string; barsPerYear
   if (diffs.length === 0) return { label: "1d", barsPerYear: 365 };
   diffs.sort((a, b) => a - b);
   const medianMs = diffs[Math.floor(diffs.length / 2)];
-  const mins = medianMs / 60_000;
-  const yearMs = 365.25 * 24 * 60 * 60 * 1000;
-  const barsPerYear = Math.max(1, yearMs / medianMs);
-
-  if (mins <= 1.5) return { label: "1m", barsPerYear };
-  if (mins <= 7) return { label: "5m", barsPerYear };
-  if (mins <= 20) return { label: "15m", barsPerYear };
-  if (mins <= 40) return { label: "30m", barsPerYear };
-  if (mins <= 90) return { label: "1h", barsPerYear };
-  if (mins <= 300) return { label: "4h", barsPerYear };
-  if (mins <= 1800) return { label: "1d", barsPerYear: 365 };
-  return { label: "1w", barsPerYear: 52 };
+  const barsPerYear = Math.max(1, 365.25 * 86_400_000 / medianMs);
+  const units = [[604800000, "w"], [86400000, "d"], [3600000, "h"], [60000, "m"], [1000, "s"], [1, "ms"]] as const;
+  const [unit, label] = units.find(([ms]) => medianMs % ms === 0)!;
+  return { label: String(medianMs / unit) + label, barsPerYear };
 }
 
 function readBarColumn(bar: DataframeBar, col: string): number | null {
@@ -723,16 +749,18 @@ function buildStrategyFromOptions(options: DataframeBacktestOptions): {
     return {
       fn: (bar) => {
         const raw = bar.features[col];
-        if (typeof raw === "number") {
-          if (raw > 0) return { side: "long", reason: `${col} = ${raw}` };
-          if (raw < 0) return { side: "short", reason: `${col} = ${raw}` };
+        const numeric = toFiniteNumber(raw);
+        if (numeric !== null) {
+          if (numeric > 0) return { side: "long", reason: `${col} = ${raw}` };
+          if (numeric < 0) return { side: "short", reason: `${col} = ${raw}` };
           return { side: "close", reason: `${col} = 0` };
         }
         if (typeof raw === "string") {
           const s = raw.trim().toLowerCase();
-          if (s === "buy" || s === "long" || s === "1") return { side: "long", reason: `${col} = ${raw}` };
-          if (s === "sell" || s === "short" || s === "-1") return { side: "short", reason: `${col} = ${raw}` };
-          if (s === "close" || s === "flat" || s === "exit" || s === "0") return { side: "close", reason: `${col} = ${raw}` };
+          if (s === "buy" || s === "long") return { side: "long", reason: `${col} = ${raw}` };
+          if (s === "sell" || s === "short") return { side: "short", reason: `${col} = ${raw}` };
+          if (s === "close" || s === "flat" || s === "exit") return { side: "close", reason: col + " = " + raw };
+          if (s && s !== "hold") throw new RangeError("Unknown signal in " + col + " at " + bar.iso);
         }
         return null;
       },
@@ -785,6 +813,84 @@ function buildStrategyFromOptions(options: DataframeBacktestOptions): {
     };
   }
   throw new TypeError("Provide one of `strategy` (callback), `signalColumn`, or `rule`.");
+}
+
+function checkNumber(name: string, value: number | undefined, min = Number.MIN_VALUE, max = Infinity, integer = false) {
+  if (value === undefined) return;
+  if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+    throw new RangeError("Invalid " + name + ". Check the allowed range and units.");
+  }
+}
+
+function checkTier(tier: FeeTier | undefined) {
+  if (tier !== undefined && tier !== "maker" && tier !== "taker") throw new RangeError("Expected maker or taker fee tier.");
+}
+
+function validateOrder(order: Partial<SignalOrder>) {
+  checkNumber("sizePct", order.sizePct, 0.01, 100);
+  checkNumber("sizeUsd", order.sizeUsd);
+  checkNumber("leverage", order.leverage, 0.1, 200);
+  checkNumber("pct", order.pct, 0.01, 100);
+  checkNumber("pctOfInitial", order.pctOfInitial, 0.01, 100);
+  if (order.pct !== undefined && order.pctOfInitial !== undefined) throw new RangeError("Choose pct or pctOfInitial.");
+  checkTier(order.feeTier);
+  if (order.orderType !== undefined && !["market", "limit"].includes(order.orderType)) throw new RangeError("Invalid orderType.");
+  checkNumber("holdBars", order.holdBars, 1, Number.MAX_SAFE_INTEGER, true);
+  checkNumber("breakevenOffsetPct", order.breakevenOffsetPct, -100, 100);
+  for (const key of ["stopLossPrice", "takeProfitPrice", "stopLossPct", "takeProfitPct", "stopLossAtr",
+    "takeProfitAtr", "trailingStopPct", "trailingStopAtr", "trailingActivationPct", "breakevenTriggerPct"] as const) {
+    checkNumber(key, order[key]);
+  }
+  for (const target of order.takeProfitTargets ?? []) {
+    const levels = [target.price, target.profitPct, target.atrMultiple].filter(v => v !== undefined);
+    if (levels.length !== 1 || target.closePct === undefined) {
+      throw new RangeError("Each target needs closePct and exactly one of price, profitPct or atrMultiple.");
+    }
+    checkNumber("target price or distance", levels[0]);
+    checkNumber("closePct", target.closePct, 0.01, 100);
+    checkTier(target.feeTier);
+  }
+}
+
+function validateOptions(options: DataframeBacktestOptions, bars: DataframeBar[]) {
+  if ([options.strategy, options.rule, options.signalColumn].filter(v => v !== undefined).length !== 1) {
+    throw new TypeError("Provide exactly one of strategy, signalColumn or rule.");
+  }
+  const rule = options.rule;
+  for (const name of [options.signalColumn, options.leverageColumn, options.fundingRateColumn, options.fundingPriceColumn,
+    options.atrColumn, rule?.column, rule?.exitColumn]) {
+    if (name === undefined) continue;
+    const builtIn = name !== options.signalColumn && /^(?:open|high|low|close|volume|[ohlcv])$/i.test(name);
+    if (!name.trim() || (!builtIn && !bars.some(bar => Object.hasOwn(bar.features, name)))) {
+      throw new RangeError("Unknown dataframe column: " + name);
+    }
+  }
+  if (rule) {
+    const ops: RuleOperator[] = [">", ">=", "<", "<=", "cross_above", "cross_below"];
+    if (!rule.column || !ops.includes(rule.operator) || !Number.isFinite(rule.threshold)
+        || (rule.side !== undefined && !["long", "short"].includes(rule.side))) throw new RangeError("Invalid entry rule.");
+    if (rule.exitColumn !== undefined || rule.exitOperator !== undefined || rule.exitThreshold !== undefined) {
+      if (!rule.exitColumn || !rule.exitOperator || !ops.includes(rule.exitOperator) || !Number.isFinite(rule.exitThreshold)) {
+        throw new RangeError("Provide exitColumn, exitOperator and exitThreshold together.");
+      }
+    }
+    validateOrder(rule);
+  }
+  validateOrder(options);
+  checkNumber("initialCash", options.initialCash);
+  for (const k of ["feeBps", "makerFeeBps", "takerFeeBps"] as const) checkNumber(k, options[k], 0, 10_000);
+  for (const tier of [options.entryFeeTier, options.exitFeeTier, options.tpFeeTier]) checkTier(tier);
+  checkNumber("slippageBps", options.slippageBps, 0, 10_000);
+  if (options.slippageBps === 10_000) throw new RangeError("Slippage must be below 10,000 bps.");
+  checkNumber("fundingRateBps", options.fundingRateBps, -Infinity);
+  checkNumber("fundingIntervalHours", options.fundingIntervalHours, 0.25, Number.MAX_SAFE_INTEGER / 3_600_000);
+  checkNumber("maintenanceMarginPct", options.maintenanceMarginPct, 0, 50);
+  checkNumber("atrPeriod", options.atrPeriod, 1, Number.MAX_SAFE_INTEGER, true);
+  checkNumber("walkForwardFolds", options.walkForwardFolds, 0, Number.MAX_SAFE_INTEGER, true);
+  if (options.fillOn !== undefined && !["next_open", "close"].includes(options.fillOn)) throw new RangeError("Invalid fillOn.");
+  if (options.fundingRateUnit !== undefined && !["bps", "pct", "decimal"].includes(options.fundingRateUnit)) {
+    throw new RangeError("Invalid fundingRateUnit.");
+  }
 }
 
 function normalizeSignal(action: SignalAction): SignalOrder | null {
@@ -859,8 +965,16 @@ function computeStats(
 
   const { sharpe, sortino } = computeSharpeAndSortino(equityCurve, barsPerYear);
   const closedTrades = trades.length;
-  const positionIds = new Set(trades.map(t => t.positionId));
-  const completedPositions = positionIds.size;
+  const positionPnl = new Map<number, number>();
+  let sumLeverage = 0;
+  for (const trade of trades) {
+    if (!positionPnl.has(trade.positionId)) sumLeverage += trade.leverage;
+    positionPnl.set(trade.positionId, (positionPnl.get(trade.positionId) ?? 0) + trade.pnlUsd);
+  }
+  const completedPositions = positionPnl.size;
+  const positionWinRatePct = completedPositions
+    ? ([...positionPnl.values()].filter(pnl => pnl > 0).length / completedPositions) * 100
+    : null;
   const partialExits = trades.filter(t => t.isPartial).length;
   const liquidations = trades.filter(t => t.exitReason === "liquidation").length;
   const winningTrades = trades.filter(t => t.pnlUsd > 0);
@@ -870,11 +984,11 @@ function computeStats(
   const winRatePct = closedTrades > 0 ? (wins / closedTrades) * 100 : null;
   const grossWin = winningTrades.reduce((s, t) => s + t.pnlUsd, 0);
   const grossLoss = Math.abs(losingTrades.reduce((s, t) => s + t.pnlUsd, 0));
-  const profitFactor = closedTrades === 0 ? null : grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 99.99 : 0;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
   const avgWinPct = wins > 0 ? winningTrades.reduce((s, t) => s + t.returnPct, 0) / wins : null;
   const avgLossPct = losses > 0 ? losingTrades.reduce((s, t) => s + t.returnPct, 0) / losses : null;
   const avgHoldBars = closedTrades > 0 ? trades.reduce((s, t) => s + t.holdBars, 0) / closedTrades : null;
-  const avgLeverage = closedTrades > 0 ? trades.reduce((s, t) => s + t.leverage, 0) / closedTrades : null;
+  const avgLeverage = completedPositions ? sumLeverage / completedPositions : null;
   const maxLeverage = closedTrades > 0 ? trades.reduce((m, t) => Math.max(m, t.leverage), 0) : null;
 
   const spanYears = equityCurve.length >= 2
@@ -903,6 +1017,7 @@ function computeStats(
       profitFactor,
       closedTrades,
       completedPositions,
+      positionWinRatePct,
       partialExits,
       liquidations,
       wins,
@@ -922,8 +1037,10 @@ function computeStats(
 
 interface InternalPosition extends OpenPositionState {
   remainingEntryFeeUsd: number;
-  takeProfitTargets: TakeProfitTarget[];
-  hitTargets: Set<number>;
+  targets: Array<TakeProfitTarget & { level: number; index: number }>;
+  nextTarget: number;
+  trailingPrice?: number;
+  waitForTarget: boolean;
 }
 
 /**
@@ -935,32 +1052,36 @@ export function backtestDataframe(
   options: DataframeBacktestOptions,
 ): DataframeBacktestResult {
   const bars = parseDataframe(dataframe);
+  validateOptions(options, bars);
   const pair = options.pair.trim() || "CUSTOM";
   const initialCash = options.initialCash ?? 10_000;
-  if (!Number.isFinite(initialCash) || initialCash <= 0) {
-    throw new RangeError("initialCash must be a positive number.");
-  }
-  const defaultSizePct = Math.min(100, Math.max(0.01, options.sizePct ?? 100));
-  const defaultLeverage = Math.max(0.1, options.leverage ?? 1);
-  const baseFeeBps = Math.max(0, options.feeBps ?? 5);
-  const makerFeeBps = Math.max(0, options.makerFeeBps ?? baseFeeBps);
-  const takerFeeBps = Math.max(0, options.takerFeeBps ?? baseFeeBps);
+  const defaultSizePct = options.sizePct ?? 100;
+  const defaultLeverage = options.leverage ?? 1;
+  const baseFeeBps = options.feeBps ?? 5;
+  const makerFeeBps = options.makerFeeBps ?? baseFeeBps;
+  const takerFeeBps = options.takerFeeBps ?? baseFeeBps;
   const defaultEntryFeeTier: FeeTier = options.entryFeeTier ?? "taker";
   const defaultExitFeeTier: FeeTier = options.exitFeeTier ?? "taker";
-  const defaultTpFeeTier: FeeTier = options.tpFeeTier ?? (options.makerFeeBps !== undefined ? "maker" : defaultExitFeeTier);
-  const slippageBps = Math.max(0, options.slippageBps ?? 0);
-  const constantFundingRateBps = Number.isFinite(options.fundingRateBps ?? 0) ? (options.fundingRateBps ?? 0) : 0;
+  const defaultTpFeeTier: FeeTier = options.tpFeeTier ?? (options.makerFeeBps !== undefined ? "maker" : "taker");
+  const slippageBps = options.slippageBps ?? 0;
+  const constantFundingRateBps = options.fundingRateBps ?? 0;
   const fundingRateColumn = options.fundingRateColumn;
   const fundingRateUnit: FundingRateUnit = options.fundingRateUnit ?? "decimal";
-  const fundingIntervalHours = Math.max(0.25, options.fundingIntervalHours ?? 8);
-  const fundingIntervalMs = fundingIntervalHours * 3_600_000;
+  const fundingIntervalHours = options.fundingIntervalHours ?? 8;
+  const fundingIntervalMs = Math.round(fundingIntervalHours * 3_600_000);
   const enableLiquidation = options.enableLiquidation ?? true;
-  const maintenanceMarginRate = Math.max(0, (options.maintenanceMarginPct ?? 0.5) / 100);
+  const maintenanceMarginRate = (options.maintenanceMarginPct ?? 0.5) / 100;
   const fillOn = options.fillOn ?? "next_open";
   const allowFlip = options.allowFlip ?? true;
-  const atrPeriod = Math.max(1, Math.round(options.atrPeriod ?? 14));
+  const atrPeriod = options.atrPeriod ?? 14;
   const atrSeries = computeCausalAtr(bars, atrPeriod, options.atrColumn);
 
+  if (options.strategy) {
+    for (const bar of bars) {
+      Object.freeze(bar.features);
+      Object.freeze(bar);
+    }
+  }
   const detected = detectIntervalLabel(bars);
   const interval = options.interval ?? detected.label;
   const { fn: strategyFn, strategyTitle, strategySubtitle } = buildStrategyFromOptions(options);
@@ -987,6 +1108,7 @@ export function backtestDataframe(
   const equityCurve: [string, number][] = [];
   const benchmarkCurve: [string, number][] = [];
   const firstClose = bars[0].close;
+  let actualSizing: string | undefined;
 
   const feeRateFor = (tier: FeeTier): number => (tier === "maker" ? makerFeeBps : takerFeeBps) / 10_000;
 
@@ -1003,39 +1125,44 @@ export function backtestDataframe(
     return rawPrice * (1 + dir * (slippageBps / 10_000));
   };
 
-  const readFundingRateDecimal = (bar: DataframeBar): number => {
+  // The position carried into the boundary pays, including any quantity about to be closed.
+  const accrueFunding = (pos: InternalPosition, prev: DataframeBar, bar: DataframeBar) => {
+    const count = Math.floor(bar.ts / fundingIntervalMs) - Math.floor(prev.ts / fundingIntervalMs);
+    if (!count || (!fundingRateColumn && !constantFundingRateBps)) return;
+    const onBoundary = bar.ts % fundingIntervalMs === 0;
+    if ((fundingRateColumn || options.fundingPriceColumn) && (!onBoundary || count !== 1)) {
+      throw new RangeError("Provide one row per UTC funding boundary when using settlement columns.");
+    }
+    let rate = constantFundingRateBps / 10_000;
     if (fundingRateColumn) {
       const raw = readBarColumn(bar, fundingRateColumn);
-      if (raw !== null) {
-        if (fundingRateUnit === "bps") return raw / 10_000;
-        if (fundingRateUnit === "pct") return raw / 100;
-        return raw;
-      }
+      if (raw === null) throw new RangeError("Missing funding rate at " + bar.iso);
+      rate = raw / (fundingRateUnit === "bps" ? 10_000 : fundingRateUnit === "pct" ? 100 : 1);
     }
-    return constantFundingRateBps / 10_000;
+    const current = options.fundingPriceColumn ? readBarColumn(bar, options.fundingPriceColumn) : bar.open;
+    if (current === null || current <= 0) throw new RangeError("Invalid funding price at " + bar.iso);
+    // A coarse constant-rate simulation uses the last observed close for skipped marks.
+    const marks = onBoundary ? (count - 1) * prev.close + current : count * prev.close;
+    pos.accruedFundingUsd += (pos.side === "long" ? 1 : -1) * (pos.notionalUsd / pos.entryPrice) * marks * rate;
   };
 
   const computeLiquidationPrice = (pos: InternalPosition): number | null => {
     if (!enableLiquidation || pos.leverage <= 1 || pos.notionalUsd <= 0) return null;
     const dir = pos.side === "long" ? 1 : -1;
     const effectiveMargin = pos.sizeUsd - pos.accruedFundingUsd;
-    const liqMove = effectiveMargin / pos.notionalUsd - maintenanceMarginRate;
-    if (liqMove <= 0) return pos.entryPrice;
-    const px = pos.entryPrice * (1 - dir * liqMove);
+    // Solve margin + signed quantity * (mark - entry) = maintenance rate * quantity * mark.
+    const px = pos.entryPrice * (1 - dir * effectiveMargin / pos.notionalUsd) / (1 - dir * maintenanceMarginRate);
     return px > 0 ? px : null;
   };
 
-  const computeEffectiveStop = (
-    pos: InternalPosition,
-    barAtr: number | null,
-  ): { price: number; reason: "stop_loss" | "trailing_stop" | "breakeven_stop" } | null => {
+  const computeEffectiveStop = (pos: InternalPosition): { price: number; reason: "stop_loss" | "trailing_stop" | "breakeven_stop" } | null => {
     const dir = pos.side === "long" ? 1 : -1;
     const candidates: Array<{ price: number; reason: "stop_loss" | "trailing_stop" | "breakeven_stop" }> = [];
     if (pos.stopLossPrice !== undefined && Number.isFinite(pos.stopLossPrice) && pos.stopLossPrice > 0) {
       candidates.push({ price: pos.stopLossPrice, reason: "stop_loss" });
     }
     if (pos.stopLossPct !== undefined && pos.stopLossPct > 0) {
-      const p = pos.entryPrice * (1 - dir * (pos.stopLossPct / 100));
+      const p = pos.entryPrice - dir * pos.entryPrice * pos.stopLossPct / 100;
       if (p > 0) candidates.push({ price: p, reason: "stop_loss" });
     }
     if (pos.breakevenActive) {
@@ -1043,17 +1170,8 @@ export function backtestDataframe(
       const p = pos.entryPrice * (1 + dir * (off / 100));
       if (p > 0) candidates.push({ price: p, reason: "breakeven_stop" });
     }
-    if (pos.trailingActive && pos.trailingStopPct !== undefined && pos.trailingStopPct > 0) {
-      const p = pos.side === "long"
-        ? pos.highWaterPrice * (1 - pos.trailingStopPct / 100)
-        : pos.lowWaterPrice * (1 + pos.trailingStopPct / 100);
-      if (p > 0) candidates.push({ price: p, reason: "trailing_stop" });
-    }
-    if (pos.trailingActive && pos.trailingStopAtr !== undefined && pos.trailingStopAtr > 0 && barAtr !== null && barAtr > 0) {
-      const p = pos.side === "long"
-        ? pos.highWaterPrice - pos.trailingStopAtr * barAtr
-        : pos.lowWaterPrice + pos.trailingStopAtr * barAtr;
-      if (p > 0) candidates.push({ price: p, reason: "trailing_stop" });
+    if (pos.trailingActive && pos.trailingPrice !== undefined) {
+      candidates.push({ price: pos.trailingPrice, reason: "trailing_stop" });
     }
     if (candidates.length === 0) return null;
     return pos.side === "long"
@@ -1068,7 +1186,7 @@ export function backtestDataframe(
       candidates.push(pos.takeProfitPrice);
     }
     if (pos.takeProfitPct !== undefined && pos.takeProfitPct > 0) {
-      const p = pos.entryPrice * (1 + dir * (pos.takeProfitPct / 100));
+      const p = pos.entryPrice + dir * pos.entryPrice * pos.takeProfitPct / 100;
       if (p > 0) candidates.push(p);
     }
     if (candidates.length === 0) return null;
@@ -1076,8 +1194,24 @@ export function backtestDataframe(
   };
 
   const syncDerivedPositionFields = (pos: InternalPosition, barAtr: number | null) => {
-    pos.currentStopPrice = computeEffectiveStop(pos, barAtr)?.price ?? null;
-    pos.currentTakeProfitPrice = computeEffectiveTakeProfit(pos);
+    // Ratchet using completed bars only. A widening ATR must never relax an active stop.
+    if (pos.trailingActive) {
+      const long = pos.side === "long";
+      const peak = long ? pos.highWaterPrice : pos.lowWaterPrice;
+      const distance = Math.min(
+        pos.trailingStopPct ? peak * pos.trailingStopPct / 100 : Infinity,
+        pos.trailingStopAtr && barAtr ? pos.trailingStopAtr * barAtr : Infinity,
+      );
+      const price = peak + (long ? -distance : distance);
+      if (Number.isFinite(price) && price > 0) {
+        pos.trailingPrice = long ? Math.max(pos.trailingPrice ?? 0, price) : Math.min(pos.trailingPrice ?? Infinity, price);
+      }
+    }
+    pos.currentStopPrice = computeEffectiveStop(pos)?.price ?? null;
+    const full = computeEffectiveTakeProfit(pos);
+    const next = pos.targets[pos.nextTarget]?.level;
+    pos.currentTakeProfitPrice = next === undefined ? full : full === null ? next
+      : pos.side === "long" ? Math.min(full, next) : Math.max(full, next);
     pos.liquidationPrice = computeLiquidationPrice(pos);
     pos.remainingPct = pos.initialSizeUsd > 0 ? Math.max(0, Math.min(100, (pos.sizeUsd / pos.initialSizeUsd) * 100)) : 0;
   };
@@ -1110,16 +1244,14 @@ export function backtestDataframe(
     const closedPct = pos.initialSizeUsd > 0 ? (closedSize / pos.initialSizeUsd) * 100 : 100;
 
     let netTradePnl: number;
-    let exitFee: number;
+    // Fees use absolute executed quantity, even when a short profits from a price decline.
+    const exitFee = closedNotional * (exitPrice / pos.entryPrice) * feeRateFor(exitFeeTier);
     if (exitReason === "liquidation") {
-      exitFee = closedNotional * feeRateFor("taker");
       // Isolated margin wiped on liquidation (cash returned = 0).
       netTradePnl = -(closedSize + closedEntryFee);
     } else {
       const grossReturn = ((exitPrice - pos.entryPrice) / pos.entryPrice) * direction;
       const grossPnl = closedNotional * grossReturn;
-      const exitNotional = Math.max(0, closedNotional + grossPnl);
-      exitFee = exitNotional * feeRateFor(exitFeeTier);
       const released = Math.max(0, closedSize + grossPnl - closedFunding - exitFee);
       state.cash += released;
       netTradePnl = released - closedSize - closedEntryFee;
@@ -1130,12 +1262,15 @@ export function backtestDataframe(
     const totalTradeFees = closedEntryFee + exitFee;
     const returnPct = closedSize > 0 ? (netTradePnl / closedSize) * 100 : 0;
 
+    if (![exitPrice, netTradePnl, returnPct, state.totalFeesUsd, state.totalFundingUsd, state.cash].every(Number.isFinite)) {
+      throw new RangeError("Dataframe arithmetic overflow at " + bar.iso);
+    }
     trades.push({
       id: state.nextTradeId++,
       positionId: pos.positionId,
       side: pos.side,
       isPartial: !isFullClose,
-      closedPct: Number(closedPct.toFixed(2)),
+      closedPct,
       entryTs: pos.entryTs,
       entryIso: pos.entryIso,
       exitTs: bar.ts,
@@ -1164,12 +1299,15 @@ export function backtestDataframe(
       pos.remainingEntryFeeUsd = Math.max(0, pos.remainingEntryFeeUsd - closedEntryFee);
       pos.accruedFundingUsd -= closedFunding;
       pos.partialExitsCount += 1;
-      syncDerivedPositionFields(pos, atrSeries[barIdx]);
+      syncDerivedPositionFields(pos, null);
     }
   };
 
   const applyPositionUpdate = (pos: InternalPosition, order: SignalOrder, barAtr: number | null) => {
     const dir = pos.side === "long" ? 1 : -1;
+    if (!barAtr && (order.stopLossAtr || order.takeProfitAtr || order.trailingStopAtr)) {
+      throw new RangeError("ATR required when updating an ATR-based exit.");
+    }
     if (order.stopLossPrice !== undefined) pos.stopLossPrice = order.stopLossPrice;
     if (order.takeProfitPrice !== undefined) pos.takeProfitPrice = order.takeProfitPrice;
     if (order.stopLossPct !== undefined) pos.stopLossPct = order.stopLossPct;
@@ -1182,13 +1320,14 @@ export function backtestDataframe(
     }
     if (order.trailingStopPct !== undefined) {
       pos.trailingStopPct = order.trailingStopPct;
-      if (pos.trailingActivationPct === undefined) pos.trailingActive = true;
     }
     if (order.trailingStopAtr !== undefined) {
       pos.trailingStopAtr = order.trailingStopAtr;
-      if (pos.trailingActivationPct === undefined) pos.trailingActive = true;
     }
     if (order.trailingActivationPct !== undefined) pos.trailingActivationPct = order.trailingActivationPct;
+    if ((order.trailingStopPct || order.trailingStopAtr) && !pos.trailingActivationPct && !pos.waitForTarget) {
+      pos.trailingActive = true;
+    }
     if (order.breakevenTriggerPct !== undefined) pos.breakevenTriggerPct = order.breakevenTriggerPct;
     if (order.breakevenOffsetPct !== undefined) pos.breakevenOffsetPct = order.breakevenOffsetPct;
     if (order.moveStopToBreakeven) pos.breakevenActive = true;
@@ -1200,29 +1339,36 @@ export function backtestDataframe(
     if (order.side !== "long" && order.side !== "short") return;
     if (state.cash <= 0) return;
 
-    const colLev = options.leverageColumn ? readBarColumn(bar, options.leverageColumn) : null;
-    const leverage = Math.max(0.1, order.leverage ?? (colLev !== null && colLev > 0 ? colLev : defaultLeverage));
+    const decision = fillOn === "next_open" ? barIdx - 1 : barIdx;
+    const leverage = order.leverage ?? (options.leverageColumn ? readBarColumn(bars[decision], options.leverageColumn) : defaultLeverage);
+    if (leverage === null || leverage < 0.1 || leverage > 200 || !Number.isFinite(leverage)) {
+      throw new RangeError("Expected leverage between 0.1 and 200 on the signal row at " + bars[decision].iso);
+    }
     const entryFeeTier = resolveFeeTier(order, defaultEntryFeeTier);
     const entryFeeRate = feeRateFor(entryFeeTier);
     const entryPrice = applyExecutionPrice(rawEntryPrice, order.side, true, entryFeeTier);
 
-    const requestedUsd = order.sizeUsd ?? options.sizeUsd;
-    const allocated = requestedUsd !== undefined && Number.isFinite(requestedUsd) && requestedUsd > 0
-      ? Math.min(state.cash, requestedUsd)
-      : state.cash * (Math.min(100, Math.max(0.01, order.sizePct ?? defaultSizePct)) / 100);
+    const requestedUsd = order.sizeUsd ?? (order.sizePct === undefined ? options.sizeUsd : undefined);
+    const pct = order.sizePct ?? defaultSizePct;
+    const allocated = requestedUsd !== undefined ? Math.min(state.cash, requestedUsd) : state.cash * (pct / 100);
     if (allocated <= 0) return;
+    const label = requestedUsd !== undefined ? "$" + Number(allocated.toPrecision(8)) : pct + "%";
+    actualSizing = actualSizing === undefined || actualSizing === label ? label : "variable";
 
     // Exact margin + entry fee split: sizeUsd + (sizeUsd * leverage * entryFeeRate) = allocated.
     const sizeUsd = allocated / (1 + leverage * entryFeeRate);
     const notionalUsd = sizeUsd * leverage;
     const entryFee = allocated - sizeUsd;
+    if (!Number.isFinite(notionalUsd) || !(entryPrice > 0 && Number.isFinite(entryPrice))) {
+      throw new RangeError("Invalid entry price or notional at " + bar.iso);
+    }
     if (sizeUsd <= 0) return;
 
     state.cash = Math.max(0, state.cash - allocated);
     state.totalFeesUsd += entryFee;
 
     const dir = order.side === "long" ? 1 : -1;
-    const barAtr = atrSeries[barIdx];
+    const barAtr = atrSeries[decision];
     const slAtr = order.stopLossAtr ?? options.stopLossAtr;
     const tpAtr = order.takeProfitAtr ?? options.takeProfitAtr;
     const initSlPrice = order.stopLossPrice
@@ -1236,6 +1382,17 @@ export function backtestDataframe(
     const hasTrailing = (trailingStopPct !== undefined && trailingStopPct > 0) || (trailingStopAtr !== undefined && trailingStopAtr > 0);
     const rawTargets = order.takeProfitTargets ?? options.takeProfitTargets ?? [];
 
+    const waitForTarget = rawTargets.some(t => t.activateTrailingStop);
+    if (!barAtr && (slAtr || tpAtr || trailingStopAtr || rawTargets.some(t => t.atrMultiple))) {
+      throw new RangeError("ATR required at signal time. Supply warmup bars or wait for ctx.atr.");
+    }
+    const targets = rawTargets.map((t, index) => {
+      const level = t.price ?? (entryPrice + dir * (t.atrMultiple ? t.atrMultiple * barAtr! : entryPrice * t.profitPct! / 100));
+      if (!Number.isFinite(level) || level <= 0 || dir * (level - entryPrice) <= 0) {
+        throw new RangeError("Take-profit targets must be on the profitable side of the entry price.");
+      }
+      return { ...t, level, index };
+    }).sort((a, b) => dir * (a.level - b.level));
     const pos: InternalPosition = {
       positionId: state.nextPositionId++,
       side: order.side,
@@ -1257,7 +1414,7 @@ export function backtestDataframe(
       currentTakeProfitPrice: null,
       liquidationPrice: null,
       breakevenActive: false,
-      trailingActive: hasTrailing && !(trailingActivationPct !== undefined && trailingActivationPct > 0),
+      trailingActive: hasTrailing && !trailingActivationPct && !waitForTarget,
       accruedFundingUsd: 0,
       partialExitsCount: 0,
       takeProfitPct: order.takeProfitPct ?? options.takeProfitPct,
@@ -1271,8 +1428,9 @@ export function backtestDataframe(
       breakevenOffsetPct: order.breakevenOffsetPct ?? options.breakevenOffsetPct,
       holdBars: order.holdBars ?? options.holdBars,
       reason: order.reason,
-      takeProfitTargets: rawTargets.map(t => ({ ...t })),
-      hitTargets: new Set<number>(),
+      targets,
+      nextTarget: 0,
+      waitForTarget,
     };
     syncDerivedPositionFields(pos, barAtr);
     state.position = pos;
@@ -1287,7 +1445,8 @@ export function backtestDataframe(
   };
 
   const executeOrder = (bar: DataframeBar, barIdx: number, execPrice: number, order: SignalOrder) => {
-    const barAtr = atrSeries[barIdx];
+    const decision = fillOn === "next_open" ? barIdx - 1 : barIdx;
+    const barAtr = atrSeries[decision];
     if (order.side === "update") {
       if (state.position) applyPositionUpdate(state.position, order, barAtr);
       return;
@@ -1323,137 +1482,88 @@ export function backtestDataframe(
     openPosition(bar, barIdx, execPrice, order);
   };
 
+  const reached = (move: number, level: number) => move >= -Number.EPSILON * 4 * level;
+
+  const checkDownside = (bar: DataframeBar, index: number, atOpen: boolean) => {
+    const pos = state.position;
+    if (!pos) return;
+    const dir = pos.side === "long" ? 1 : -1;
+    const price = atOpen ? bar.open : dir === 1 ? bar.low : bar.high;
+    const liq = computeLiquidationPrice(pos);
+    const stop = computeEffectiveStop(pos);
+    const liquidates = liq !== null && reached(dir * (liq - price), liq);
+    // A gap beyond liquidation wipes isolated margin. On a continuous adverse move
+    // the closer barrier executes first, even if the candle extends past both.
+    if (liquidates && (atOpen || !stop || dir * (liq - stop.price) >= 0)) {
+      reducePosition(bar, index, atOpen ? bar.open : liq, 1, "liquidation", "taker");
+    } else if (stop && reached(dir * (stop.price - price), stop.price)) {
+      reducePosition(bar, index, atOpen ? bar.open : stop.price, 1, stop.reason, defaultExitFeeTier);
+    }
+  };
+
+  const checkProfits = (bar: DataframeBar, index: number, atOpen: boolean) => {
+    while (state.position) {
+      const pos: InternalPosition = state.position;
+      const dir = pos.side === "long" ? 1 : -1;
+      const price = atOpen ? bar.open : dir === 1 ? bar.high : bar.low;
+      const full = computeEffectiveTakeProfit(pos);
+      const target = pos.targets[pos.nextTarget];
+      if (full !== null && (!target || dir * (full - target.level) < 0)) {
+        if (reached(dir * (price - full), full)) {
+          reducePosition(bar, index, atOpen ? bar.open : full, 1, "take_profit", defaultTpFeeTier);
+        }
+        break;
+      }
+      if (!target || !reached(dir * (price - target.level), target.level)) break;
+      pos.nextTarget++;
+      const frac = target.closePct / 100 * (target.ofInitial ? pos.initialSizeUsd / pos.sizeUsd : 1);
+      reducePosition(bar, index, atOpen ? bar.open : target.level, frac,
+        frac >= 0.999999 ? "take_profit" : "partial_exit", target.feeTier ?? defaultTpFeeTier,
+        target.reason ?? ("TP" + (target.index + 1) + " hit"));
+      if (!state.position) break;
+      if (target.moveStopToBreakeven) pos.breakevenActive = true;
+      if (target.activateTrailingStop) pos.trailingActive = true;
+      syncDerivedPositionFields(pos, atrSeries[index - 1] ?? null);
+    }
+  };
+
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
     const barAtr = atrSeries[i];
-
-    // 1. Fill pending next_open signal at current bar's open
-    if (state.pendingOrder && fillOn === "next_open") {
+    const carried = state.position;
+    if (carried && i > 0) {
+      accrueFunding(carried, bars[i - 1], bar);
+      syncDerivedPositionFields(carried, null);
+      checkDownside(bar, i, true);
+      if (state.position && fillOn === "next_open" && carried.holdBars && i - carried.entryIndex >= carried.holdBars) {
+        reducePosition(bar, i, bar.open, 1, "hold_limit", defaultExitFeeTier);
+      }
+    }
+    if (state.pendingOrder) {
       executeOrder(bar, i, bar.open, state.pendingOrder);
       state.pendingOrder = null;
+      checkDownside(bar, i, true);
     }
 
-    // 2. Accrue perpetual funding on UTC settlement boundaries while holding a position
-    if (state.position && i > state.position.entryIndex) {
-      const prevTs = bars[i - 1].ts;
-      const crossings = Math.floor(bar.ts / fundingIntervalMs) - Math.floor(prevTs / fundingIntervalMs);
-      if (crossings > 0) {
-        const rate = readFundingRateDecimal(bar);
-        if (rate !== 0) {
-          const dir = state.position.side === "long" ? 1 : -1;
-          state.position.accruedFundingUsd += state.position.notionalUsd * rate * dir * crossings;
-          syncDerivedPositionFields(state.position, barAtr);
-        }
-      }
+    // The open is observed first. For unknown intrabar ordering assume adverse first.
+    checkProfits(bar, i, true);
+    checkDownside(bar, i, false);
+    checkProfits(bar, i, false);
+
+    const p = state.position;
+    if (p && fillOn === "close" && p.holdBars && i - p.entryIndex >= p.holdBars) {
+      reducePosition(bar, i, bar.close, 1, "hold_limit", defaultExitFeeTier);
+    } else if (p) {
+      // Only now are this candle's extremes and ATR available for the next bar.
+      p.highWaterPrice = Math.max(p.highWaterPrice, bar.high);
+      p.lowWaterPrice = Math.min(p.lowWaterPrice, bar.low);
+      const best = p.side === "long" ? p.highWaterPrice : p.lowWaterPrice;
+      const move = Math.abs(best - p.entryPrice) / p.entryPrice * 100;
+      if (p.breakevenTriggerPct && reached(move - p.breakevenTriggerPct, p.breakevenTriggerPct)) p.breakevenActive = true;
+      if (p.trailingActivationPct && reached(move - p.trailingActivationPct, p.trailingActivationPct)) p.trailingActive = true;
+      syncDerivedPositionFields(p, barAtr);
     }
 
-    // 3. Check liquidation, protective stops, partial TP ladder, full TP, and hold limit (strictly causal)
-    const openPos = state.position;
-    if (openPos) {
-      const dir = openPos.side === "long" ? 1 : -1;
-
-      // 3a. Isolated-margin liquidation check
-      const liqPrice = computeLiquidationPrice(openPos);
-      const isLiquidated = liqPrice !== null && (
-        (openPos.side === "long" && bar.low <= liqPrice) ||
-        (openPos.side === "short" && bar.high >= liqPrice)
-      );
-
-      if (isLiquidated && liqPrice !== null) {
-        const execLiq = openPos.side === "long" ? Math.min(bar.open, liqPrice) : Math.max(bar.open, liqPrice);
-        reducePosition(bar, i, execLiq, 1, "liquidation", "taker");
-      } else {
-        // 3b. Protective stop check (using prior highWater/lowWater — zero intrabar lookahead!)
-        const effStop = computeEffectiveStop(openPos, barAtr);
-        const stopHit = effStop !== null && (
-          (openPos.side === "long" && bar.low <= effStop.price) ||
-          (openPos.side === "short" && bar.high >= effStop.price)
-        );
-        if (stopHit && effStop !== null) {
-          const execStop = openPos.side === "long"
-            ? Math.min(bar.open, effStop.price)
-            : Math.max(bar.open, effStop.price);
-          reducePosition(bar, i, execStop, 1, effStop.reason, defaultExitFeeTier);
-        } else {
-          // 3c. Declarative partial take-profit targets
-          if (state.position && state.position.takeProfitTargets.length > 0) {
-            for (let tIdx = 0; tIdx < state.position.takeProfitTargets.length; tIdx++) {
-              const cur = state.position;
-              if (!cur) break;
-              if (cur.hitTargets.has(tIdx)) continue;
-              const target = cur.takeProfitTargets[tIdx];
-              let targetPrice: number | null = null;
-              if (target.price !== undefined && target.price > 0) {
-                targetPrice = target.price;
-              } else if (target.atrMultiple !== undefined && target.atrMultiple > 0 && barAtr !== null && barAtr > 0) {
-                targetPrice = cur.entryPrice + dir * target.atrMultiple * barAtr;
-              } else if (target.profitPct !== undefined && target.profitPct > 0) {
-                targetPrice = cur.entryPrice * (1 + dir * (target.profitPct / 100));
-              }
-              if (targetPrice === null || targetPrice <= 0) continue;
-              const hit = cur.side === "long" ? bar.high >= targetPrice : bar.low <= targetPrice;
-              if (!hit) continue;
-
-              cur.hitTargets.add(tIdx);
-              const execTp = cur.side === "long" ? Math.max(bar.open, targetPrice) : Math.min(bar.open, targetPrice);
-              let frac = Math.min(1, Math.max(0, target.closePct / 100));
-              if (target.ofInitial && cur.sizeUsd > 0) {
-                frac = Math.min(1, (cur.initialSizeUsd * (target.closePct / 100)) / cur.sizeUsd);
-              }
-              const tier = target.feeTier ?? defaultTpFeeTier;
-              reducePosition(
-                bar,
-                i,
-                execTp,
-                frac,
-                frac >= 0.999999 ? "take_profit" : "partial_exit",
-                tier,
-                target.reason ?? `TP${tIdx + 1} hit`,
-              );
-              if (state.position) {
-                if (target.moveStopToBreakeven) state.position.breakevenActive = true;
-                if (target.activateTrailingStop) state.position.trailingActive = true;
-                syncDerivedPositionFields(state.position, barAtr);
-              }
-            }
-          }
-
-          // 3d. Full take-profit check
-          const curAfterTargets = state.position;
-          if (curAfterTargets) {
-            const tpPrice = computeEffectiveTakeProfit(curAfterTargets);
-            const tpHit = tpPrice !== null && (
-              (curAfterTargets.side === "long" && bar.high >= tpPrice) ||
-              (curAfterTargets.side === "short" && bar.low <= tpPrice)
-            );
-            if (tpHit && tpPrice !== null) {
-              const execTp = curAfterTargets.side === "long" ? Math.max(bar.open, tpPrice) : Math.min(bar.open, tpPrice);
-              reducePosition(bar, i, execTp, 1, "take_profit", defaultTpFeeTier);
-            } else if (curAfterTargets.holdBars && curAfterTargets.holdBars > 0 && i - curAfterTargets.entryIndex >= curAfterTargets.holdBars) {
-              reducePosition(bar, i, bar.close, 1, "hold_limit", defaultExitFeeTier);
-            }
-          }
-
-          // 3e. Update causal high-water / low-water & breakeven/trailing activation AFTER bar's stop checks
-          if (state.position) {
-            const p = state.position;
-            p.highWaterPrice = Math.max(p.highWaterPrice, bar.high);
-            p.lowWaterPrice = Math.min(p.lowWaterPrice, bar.low);
-            const bestPrice = p.side === "long" ? p.highWaterPrice : p.lowWaterPrice;
-            const favorableMovePct = ((bestPrice - p.entryPrice) / p.entryPrice) * dir * 100;
-            if (!p.breakevenActive && p.breakevenTriggerPct !== undefined && p.breakevenTriggerPct > 0 && favorableMovePct >= p.breakevenTriggerPct) {
-              p.breakevenActive = true;
-            }
-            if (!p.trailingActive && p.trailingActivationPct !== undefined && p.trailingActivationPct > 0 && favorableMovePct >= p.trailingActivationPct) {
-              p.trailingActive = true;
-            }
-            syncDerivedPositionFields(p, barAtr);
-          }
-        }
-      }
-    }
-
-    // 4. Evaluate strategy strictly causally on bar `i` (lazy history slice to stay O(N) on large frames)
     const curPos = state.position;
     const curEquity = markEquity(bar.close);
     const priceMovePct = curPos
@@ -1518,17 +1628,23 @@ export function backtestDataframe(
 
     const signal = normalizeSignal(strategyFn(bar, ctx));
     if (signal) {
+      if (options.strategy) validateOrder(signal);
       if (signal.side === "update") {
         if (state.position) applyPositionUpdate(state.position, signal, barAtr);
       } else if (fillOn === "close") {
         executeOrder(bar, i, bar.close, signal);
       } else if (i < bars.length - 1) {
-        state.pendingOrder = signal;
+        const entry = signal.side === "long" || signal.side === "short";
+        if (!(entry && curPos && (curPos.side === signal.side || !allowFlip))) state.pendingOrder = signal;
       }
     }
 
     // 5. Record mark-to-market equity & Buy-and-Hold benchmark
     const closeEquity = markEquity(bar.close);
+    if (!Number.isFinite(closeEquity) || !Number.isFinite(state.totalFeesUsd + state.totalFundingUsd)
+        || !Number.isFinite(initialCash * (bar.close / firstClose))) {
+      throw new RangeError("Dataframe arithmetic overflow at " + bar.iso);
+    }
     equityCurve.push([bar.iso, closeEquity]);
     benchmarkCurve.push([bar.iso, initialCash * (bar.close / firstClose)]);
   }
@@ -1559,9 +1675,10 @@ export function backtestDataframe(
       const endIdx = f === requestedFolds - 1 ? bars.length - 1 : (f + 1) * foldSize - 1;
       const subEq = equityCurve.slice(startIdx, endIdx + 1);
       const subBench = benchmarkCurve.slice(startIdx, endIdx + 1);
-      const eqStart = subEq[0][1];
+      // Include the first bar's move in every window, including opening fees.
+      const eqStart = equityCurve[startIdx - 1]?.[1] ?? initialCash;
       const eqEnd = subEq[subEq.length - 1][1];
-      const bhStart = subBench[0][1];
+      const bhStart = benchmarkCurve[startIdx - 1]?.[1] ?? initialCash;
       const bhEnd = subBench[subBench.length - 1][1];
       const fromTs = bars[startIdx].ts;
       const toTs = bars[endIdx].ts;
@@ -1575,7 +1692,7 @@ export function backtestDataframe(
         if (v > fPeak) fPeak = v;
         if (fPeak > 0) fDd = Math.max(fDd, ((fPeak - v) / fPeak) * 100);
       }
-      const { sharpe: fSharpe } = computeSharpeAndSortino(subEq, detected.barsPerYear);
+      const { sharpe: fSharpe } = computeSharpeAndSortino(startIdx ? [equityCurve[startIdx - 1], ...subEq] : subEq, detected.barsPerYear);
 
       walkForwardFolds.push({
         fold: f + 1,
@@ -1596,12 +1713,13 @@ export function backtestDataframe(
   const name = (options.name?.trim() || `${pair} Custom Strategy`).slice(0, 60);
   const feeNote = makerFeeBps !== takerFeeBps
     ? `${makerFeeBps}/${takerFeeBps} bps maker/taker`
-    : `${takerFeeBps + slippageBps} bps cost`;
+    : `${takerFeeBps} bps fees`;
+  const sizing = actualSizing ?? (options.sizeUsd !== undefined ? "$" + options.sizeUsd : defaultSizePct + "%");
   const effectiveLev = stats.avgLeverage ?? defaultLeverage;
   const levNote = effectiveLev > 1.05 ? ` at ${Number(effectiveLev.toFixed(1))}x` : "";
   const description = (
     options.description?.trim()
-    || `Trades ${pair} on ${bars.length.toLocaleString("en-US")} ${interval} bars using ${strategyTitle} with ${defaultSizePct}% sizing${levNote} and ${feeNote}.`
+    || `Trades ${pair} on ${bars.length.toLocaleString("en-US")} ${interval} bars using ${strategyTitle} with ${sizing} sizing${levNote} and ${feeNote}.`
   ).replace(/[:·—–]/g, " ").replace(/\s+/g, " ").trim();
 
   const sidesUsed = new Set(trades.map(t => t.side));
@@ -1610,7 +1728,7 @@ export function backtestDataframe(
     : sidesUsed.has("short")
       ? `Short ${pair}`
       : `Buy ${pair}`;
-  const orderSubParts = [effectiveLev > 1.05 ? `${Math.round(defaultSizePct)}% at ${Number(effectiveLev.toFixed(1))}x` : `${Math.round(defaultSizePct)}%`];
+  const orderSubParts = [sizing + levNote];
   if (options.holdBars) orderSubParts.push(`${options.holdBars} bars`);
   if (makerFeeBps !== takerFeeBps) orderSubParts.push(`${makerFeeBps}/${takerFeeBps} bps`);
   else if (takerFeeBps > 0) orderSubParts.push(`${takerFeeBps} bps`);

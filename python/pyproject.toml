@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "defiance-sdk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Python SDK for custom dataframe backtesting, Quiet Ledger trading charts, Defiance AI Studio, and Defiance Core on HyperEVM."
 readme = "README.md"
 requires-python = ">=3.11"
