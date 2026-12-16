@@ -59,8 +59,11 @@ let job = client
     )
     .await?;
 println!("{}", job["result"]["report"]["return_pct"]);
+
+// Or call any Defiance MCP tool directly
+let markets = client.mcp().call("defiance_studio_flow_markets", json!({})).await?;
 ```
 
 ## Docs
 
-Full reference and examples live at [docs.defiance.so/sdk/rust](https://docs.defiance.so/sdk/rust) and [docs.defiance.so/sdk/dataframe-backtesting](https://docs.defiance.so/sdk/dataframe-backtesting).
+Full reference and examples live at [docs.defiance.so/framework/rust](https://docs.defiance.so/framework/rust) and [docs.defiance.so/framework/dataframe-backtesting](https://docs.defiance.so/framework/dataframe-backtesting).

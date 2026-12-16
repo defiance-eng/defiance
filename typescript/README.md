@@ -1,4 +1,4 @@
-# Defiance SDK for TypeScript
+# Defiance for TypeScript
 
 Backtest custom data locally, export SVG or HTML charts, pull live Defiance feeds, and trade from Node.js or the browser.
 
@@ -40,8 +40,11 @@ const job = await client.studio.runBacktest({
   prompt: "Buy ETH after a 5% daily drop and hold for 7 days.",
 });
 console.log(job.result?.report?.return_pct, job.result?.report?.max_drawdown_pct);
+
+// Or call any Defiance MCP tool directly
+const markets = await client.mcp.call("defiance_studio_flow_markets");
 ```
 
 ## Docs
 
-Full reference and examples live at [docs.defiance.so/sdk/typescript](https://docs.defiance.so/sdk/typescript) and [docs.defiance.so/sdk/dataframe-backtesting](https://docs.defiance.so/sdk/dataframe-backtesting).
+Full reference and examples live at [docs.defiance.so/framework/typescript](https://docs.defiance.so/framework/typescript) and [docs.defiance.so/framework/dataframe-backtesting](https://docs.defiance.so/framework/dataframe-backtesting).

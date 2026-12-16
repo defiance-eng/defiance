@@ -1,5 +1,6 @@
 use crate::dee::DeeClient;
 use crate::error::{DefianceApiError, DefianceError, Result};
+use crate::mcp::{validate_mcp_url, McpClient, MCP_URL};
 use crate::routes::{lookup_route, Credential, Surface};
 use crate::strategies::StrategiesClient;
 use chrono::Utc;
@@ -29,6 +30,7 @@ pub type TokenProvider = Arc<
 pub struct ClientOptions {
     pub core_url: Option<String>,
     pub studio_url: Option<String>,
+    pub mcp_url: Option<String>,
     pub origin: Option<String>,
     pub wallet_session: Option<String>,
     pub wallet_session_provider: Option<TokenProvider>,
@@ -48,6 +50,11 @@ impl ClientOptions {
 
     pub fn studio_url(mut self, url: impl Into<String>) -> Self {
         self.studio_url = Some(url.into());
+        self
+    }
+
+    pub fn mcp_url(mut self, url: impl Into<String>) -> Self {
+        self.mcp_url = Some(url.into());
         self
     }
 
@@ -226,7 +233,7 @@ impl Transport {
         })
     }
 
-    async fn resolve_credential(&self, cred: Credential) -> Result<Option<String>> {
+    pub(crate) async fn resolve_credential(&self, cred: Credential) -> Result<Option<String>> {
         match cred {
             Credential::None => Ok(None),
             Credential::WalletSession => {
@@ -404,6 +411,15 @@ impl Transport {
             }
             return result;
         }
+    }
+
+    pub(crate) async fn post_external(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Response> {
+        self.dispatch(url, Method::POST, headers, Some(body)).await
     }
 
     async fn dispatch(
@@ -772,7 +788,7 @@ impl<S: WalletSigner + 'static> WalletSessionManager<S> {
     }
 }
 
-/// Unified client for Defiance Core (`https://api.defiance.so`) and AI Studio (`https://defiance.so`).
+/// Unified client for Defiance Core (`https://api.defiance.so`), AI Studio (`https://defiance.so`), and MCP (`https://mcp.defiance.so/mcp`).
 #[derive(Clone)]
 pub struct DefianceClient {
     core: EndpointClient,
@@ -781,6 +797,7 @@ pub struct DefianceClient {
     auth: AuthClient,
     dee: DeeClient,
     strategies: StrategiesClient,
+    mcp: McpClient,
 }
 
 impl DefianceClient {
@@ -789,13 +806,15 @@ impl DefianceClient {
     }
 
     pub fn with_options(options: ClientOptions) -> Result<Self> {
+        let mcp_endpoint = validate_mcp_url(options.mcp_url.as_deref().unwrap_or(MCP_URL))?;
         let transport = Arc::new(Transport::new(options)?);
         let core = EndpointClient::new(Arc::clone(&transport), Surface::Core);
-        let studio = StudioClient::new(transport);
+        let studio = StudioClient::new(Arc::clone(&transport));
         let markets = MarketsClient::new(core.clone());
         let auth = AuthClient::new(core.clone());
         let dee = DeeClient::new(core.clone(), studio.clone());
         let strategies = StrategiesClient::new(studio.clone());
+        let mcp = McpClient::new(transport, mcp_endpoint);
         Ok(Self {
             core,
             studio,
@@ -803,6 +822,7 @@ impl DefianceClient {
             auth,
             dee,
             strategies,
+            mcp,
         })
     }
 
@@ -828,5 +848,9 @@ impl DefianceClient {
 
     pub fn strategies(&self) -> &StrategiesClient {
         &self.strategies
+    }
+
+    pub fn mcp(&self) -> &McpClient {
+        &self.mcp
     }
 }

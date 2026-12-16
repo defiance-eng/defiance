@@ -2,6 +2,8 @@ export { CORE_URL, STUDIO_URL, DefianceApiError, DefianceClient, EndpointClient,
 export type { ClientOptions, RunBacktestBody, TokenSource, WalletChallenge, WalletSession } from "./client.js";
 export { DeeClient, DEE_VIEWS_MARKET, corePlan } from "./dee.js";
 export type { DeeChatInput, DeeChatReply, DeeChatTurn, DeeCommandInput, DeeCommandResult, DeeMarket, DeePlan } from "./dee.js";
+export { MCP_URL, McpClient } from "./mcp.js";
+export type { McpCallResult, McpClientConfig, McpContentBlock, McpTool } from "./mcp.js";
 export { StrategiesClient } from "./strategies.js";
 export type {
   StrategyChatEditInput,

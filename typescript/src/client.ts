@@ -3,6 +3,7 @@ import type { paths as CorePaths } from "./generated/core.js";
 import type { paths as StudioPaths, components as StudioModels } from "./generated/studio.js";
 import { routes } from "./generated/routes.js";
 import { DeeClient } from "./dee.js";
+import { McpClient } from "./mcp.js";
 import { StrategiesClient } from "./strategies.js";
 import { errorAdvice } from "./advice.js";
 
@@ -14,6 +15,8 @@ export interface ClientOptions {
   /** Trusted service origins. Plain HTTP is supported on loopback for local development. */
   coreUrl?: string;
   studioUrl?: string;
+  /** Optional MCP Streamable HTTP endpoint (defaults to `https://mcp.defiance.so/mcp`). */
+  mcpUrl?: string;
   /** Origin to which the wallet session was issued. Browsers set Origin themselves. */
   origin?: string;
   walletSession?: TokenSource;
@@ -333,6 +336,8 @@ export class DefianceClient {
   readonly dee: DeeClient;
   /** Saved Studio strategies: drafts, chat edits, versioned backtests, tested storage, and HTML reports. */
   readonly strategies: StrategiesClient;
+  /** Streamable HTTP MCP client for calling any Defiance MCP tool by name. */
+  readonly mcp: McpClient;
 
   constructor(options: ClientOptions = {}) {
     const transport = new Transport({ ...options });
@@ -340,6 +345,11 @@ export class DefianceClient {
     this.studio = new StudioClient(transport, "studio");
     this.dee = new DeeClient(this.core, this.studio);
     this.strategies = new StrategiesClient(this.studio);
+    this.mcp = new McpClient({
+      endpoint: options.mcpUrl,
+      walletSession: options.walletSession,
+      fetch: options.fetch,
+    });
   }
 
   readonly markets = {

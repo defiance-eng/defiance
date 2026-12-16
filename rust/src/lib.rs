@@ -46,6 +46,8 @@ pub mod client;
 #[cfg(feature = "client")]
 pub mod dee;
 #[cfg(feature = "client")]
+pub mod mcp;
+#[cfg(feature = "client")]
 pub mod strategies;
 
 pub use contracts::{
@@ -87,6 +89,8 @@ pub use client::{
 };
 #[cfg(feature = "client")]
 pub use dee::{core_plan, dee_views_market, DeeClient, DeeMarket};
+#[cfg(feature = "client")]
+pub use mcp::{McpCallResult, McpClient, McpContentBlock, McpTool, MCP_URL};
 #[cfg(feature = "client")]
 pub use strategies::{StrategiesClient, StrategyReplayWaitOptions};
 #[cfg(feature = "client")]

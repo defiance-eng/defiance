@@ -49,6 +49,7 @@ from .dee import (
 from .advice import error_advice, is_empty_error_body, retry_after_milliseconds
 from .errors import DefianceApiError
 from .live import check_live_action, live_action_body
+from .mcp import MCP_URL, AsyncMcpClient, McpCallResult, McpClient
 from .dataframe import (
     DataframeBacktestResult,
     DataframeBacktestStats,
@@ -106,12 +107,13 @@ from .streams import (
     iter_sse_bytes,
 )
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "__version__",
     "CORE_URL",
     "STUDIO_URL",
+    "MCP_URL",
     "ROUTES",
     "DefianceApiError",
     "DefianceClient",
@@ -124,6 +126,9 @@ __all__ = [
     "AsyncDeeClient",
     "StrategiesClient",
     "AsyncStrategiesClient",
+    "McpClient",
+    "AsyncMcpClient",
+    "McpCallResult",
     "DeeMarket",
     "DEE_VIEWS_MARKET",
     "core_plan",

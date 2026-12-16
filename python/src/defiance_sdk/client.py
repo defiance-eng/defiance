@@ -21,6 +21,7 @@ import httpx
 
 from .dee import AsyncDeeClient, DeeClient
 from .errors import DefianceApiError
+from .mcp import MCP_URL, AsyncMcpClient, McpClient
 from .routes import ROUTES
 from .strategies import AsyncStrategiesClient, StrategiesClient
 from .streams import SseEvent, StudioChatChunk, aiter_sse_bytes, iter_sse_bytes
@@ -368,6 +369,7 @@ class _BaseTransportConfig:
         *,
         core_url: str = CORE_URL,
         studio_url: str = STUDIO_URL,
+        mcp_url: str = MCP_URL,
         origin: str | None = None,
         wallet_session: Any = None,
         privy_access_token: Any = None,
@@ -602,6 +604,7 @@ class DefianceClient:
         *,
         core_url: str = CORE_URL,
         studio_url: str = STUDIO_URL,
+        mcp_url: str = MCP_URL,
         origin: str | None = None,
         wallet_session: TokenSource | None = None,
         privy_access_token: TokenSource | None = None,
@@ -628,6 +631,7 @@ class DefianceClient:
         self.studio = StudioClient(self, "studio")
         self.dee = DeeClient(self)
         self.strategies = StrategiesClient(self)
+        self.mcp = McpClient(self, mcp_url)
         self.markets = _MarketsHelper(self.core)
         self.auth = _AuthHelper(self.core)
 
@@ -1039,6 +1043,7 @@ class AsyncDefianceClient:
         *,
         core_url: str = CORE_URL,
         studio_url: str = STUDIO_URL,
+        mcp_url: str = MCP_URL,
         origin: str | None = None,
         wallet_session: AsyncTokenSource | None = None,
         privy_access_token: AsyncTokenSource | None = None,
@@ -1064,6 +1069,7 @@ class AsyncDefianceClient:
         self.studio = AsyncStudioClient(self, "studio")
         self.dee = AsyncDeeClient(self)
         self.strategies = AsyncStrategiesClient(self)
+        self.mcp = AsyncMcpClient(self, mcp_url)
         self.markets = _AsyncMarketsHelper(self.core)
         self.auth = _AsyncAuthHelper(self.core)
 

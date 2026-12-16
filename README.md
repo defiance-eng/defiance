@@ -7,7 +7,7 @@ The Rust framework for agentic finance. Pull live market and alternative data, b
 | **Rust (default)** | [crates.io/crates/defiance](https://crates.io/crates/defiance) | `cargo add defiance` | [rust/README.md](rust/README.md) |
 | TypeScript | [npmjs.com/package/defiance-sdk](https://www.npmjs.com/package/defiance-sdk) | `npm install defiance-sdk` | [typescript/README.md](typescript/README.md) |
 | Python | [pypi.org/project/defiance-sdk](https://pypi.org/project/defiance-sdk/) | `pip install defiance-sdk` | [python/README.md](python/README.md) |
-| Docs | [docs.defiance.so](https://docs.defiance.so/sdk/overview) | Framework reference | [Quickstart](https://docs.defiance.so/sdk/quickstart) |
+| Docs | [docs.defiance.so](https://docs.defiance.so/framework/overview) | Framework reference | [Quickstart](https://docs.defiance.so/framework/quickstart) |
 
 ## Prove an idea offline
 

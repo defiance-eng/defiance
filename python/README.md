@@ -1,4 +1,4 @@
-# Defiance SDK for Python
+# Defiance for Python
 
 Backtest custom data locally, export SVG or HTML charts, pull live Defiance feeds, and trade from sync or async Python.
 
@@ -41,8 +41,11 @@ with DefianceClient() as client:
         "prompt": "Buy ETH after a 5% daily drop and hold for 7 days.",
     })
     print(job["result"]["report"]["return_pct"], job["result"]["report"]["max_drawdown_pct"])
+
+    # Or call any Defiance MCP tool directly
+    markets = client.mcp.call("defiance_studio_flow_markets")
 ```
 
 ## Docs
 
-Full reference and examples live at [docs.defiance.so/sdk/python](https://docs.defiance.so/sdk/python) and [docs.defiance.so/sdk/dataframe-backtesting](https://docs.defiance.so/sdk/dataframe-backtesting).
+Full reference and examples live at [docs.defiance.so/framework/python](https://docs.defiance.so/framework/python) and [docs.defiance.so/framework/dataframe-backtesting](https://docs.defiance.so/framework/dataframe-backtesting).
