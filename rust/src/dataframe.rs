@@ -3,7 +3,7 @@ use crate::dataframe_visuals::{
 };
 use crate::error::{DefianceError, Result};
 use crate::prompt::{apply_compiled_prompt, compile_prompt, CompiledPromptPlan};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -87,6 +87,8 @@ pub type DataframeRow = BTreeMap<String, CellValue>;
 #[derive(Debug, Clone)]
 pub enum DataframeInput {
     Rows(Vec<DataframeRow>),
+    /// Replay previously parsed or sliced bars, revalidating OHLCV and preserving millisecond units.
+    Bars(Vec<DataframeBar>),
     Columns(BTreeMap<String, Vec<CellValue>>),
     Csv(String),
     Json(Value),
@@ -176,9 +178,13 @@ pub enum TradeExitReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleOperator {
+    #[serde(alias = ">")]
     Gt,
+    #[serde(alias = ">=")]
     Gte,
+    #[serde(alias = "<")]
     Lt,
+    #[serde(alias = "<=")]
     Lte,
     CrossAbove,
     CrossBelow,
@@ -193,9 +199,44 @@ pub struct DataframeRuleSpec {
     #[serde(default = "default_long_side")]
     pub side: TradeSide,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_column: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_operator: Option<RuleOperator>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_threshold: Option<f64>,
+}
+
+impl DataframeRuleSpec {
+    pub fn new(column: impl Into<String>, operator: RuleOperator, threshold: f64) -> Self {
+        Self {
+            column: column.into(),
+            operator,
+            threshold,
+            side: TradeSide::Long,
+            exit_column: None,
+            exit_operator: None,
+            exit_threshold: None,
+        }
+    }
+
+    pub fn side(mut self, side: TradeSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// Use an independent column for exits. Legacy rules without an exit
+    /// column still evaluate the exit condition on the entry column.
+    pub fn exit_when(
+        mut self,
+        column: impl Into<String>,
+        operator: RuleOperator,
+        threshold: f64,
+    ) -> Self {
+        self.exit_column = Some(column.into());
+        self.exit_operator = Some(operator);
+        self.exit_threshold = Some(threshold);
+        self
+    }
 }
 
 fn default_long_side() -> TradeSide {
@@ -251,6 +292,11 @@ impl TakeProfitTarget {
             fee_tier: None,
             reason: None,
         }
+    }
+
+    pub fn fee_tier(mut self, value: FeeTier) -> Self {
+        self.fee_tier = Some(value);
+        self
     }
 
     pub fn of_initial(mut self, yes: bool) -> Self {
@@ -371,8 +417,85 @@ impl SignalOrder {
         s
     }
 
+    /// Reduce by a percentage of the original position, independent of earlier exits.
+    pub fn reduce_initial(pct: f64) -> Self {
+        let mut order = Self::new(SignalAction::Reduce);
+        order.pct_of_initial = Some(pct);
+        order
+    }
+
     pub fn update() -> Self {
         Self::new(SignalAction::Update)
+    }
+
+    pub fn size_usd(mut self, value: f64) -> Self {
+        self.size_usd = Some(value);
+        self
+    }
+
+    pub fn size_pct(mut self, value: f64) -> Self {
+        self.size_pct = Some(value);
+        self
+    }
+
+    pub fn fee_tier(mut self, value: FeeTier) -> Self {
+        self.fee_tier = Some(value);
+        self
+    }
+
+    pub fn take_profit_price(mut self, value: f64) -> Self {
+        self.take_profit_price = Some(value);
+        self
+    }
+
+    pub fn stop_loss_atr(mut self, value: f64) -> Self {
+        self.stop_loss_atr = Some(value);
+        self
+    }
+
+    pub fn take_profit_atr(mut self, value: f64) -> Self {
+        self.take_profit_atr = Some(value);
+        self
+    }
+
+    pub fn trailing_stop_pct(mut self, value: f64) -> Self {
+        self.trailing_stop_pct = Some(value);
+        self
+    }
+
+    pub fn trailing_activation_pct(mut self, value: f64) -> Self {
+        self.trailing_activation_pct = Some(value);
+        self
+    }
+
+    pub fn take_profit_targets(mut self, value: Vec<TakeProfitTarget>) -> Self {
+        self.take_profit_targets = Some(value);
+        self
+    }
+
+    pub fn stop_loss_pct(mut self, value: f64) -> Self {
+        self.stop_loss_pct = Some(value);
+        self
+    }
+
+    pub fn take_profit_pct(mut self, value: f64) -> Self {
+        self.take_profit_pct = Some(value);
+        self
+    }
+
+    pub fn breakeven_trigger_pct(mut self, value: f64) -> Self {
+        self.breakeven_trigger_pct = Some(value);
+        self
+    }
+
+    pub fn breakeven_offset_pct(mut self, value: f64) -> Self {
+        self.breakeven_offset_pct = Some(value);
+        self
+    }
+
+    pub fn hold_bars(mut self, value: usize) -> Self {
+        self.hold_bars = Some(value);
+        self
     }
 
     pub fn order_type(mut self, order_type: OrderType) -> Self {
@@ -438,6 +561,7 @@ pub struct StrategyContext<'a> {
     pub index: usize,
     pub history: &'a [DataframeBar],
     pub prev_bar: Option<&'a DataframeBar>,
+    pub bars_in_position: usize,
     pub position: Option<&'a OpenPositionState>,
     pub cash: f64,
     pub equity: f64,
@@ -448,7 +572,23 @@ pub struct StrategyContext<'a> {
 
 pub type StrategyCallback = Box<dyn Fn(&DataframeBar, &StrategyContext<'_>) -> Option<SignalOrder>>;
 
+// Track explicitly supplied defaults so a prompt cannot replace e.g. a deliberate
+// 1x override with a 10x instruction or re-enable funding after a zero override.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ExplicitOptions {
+    pub(crate) leverage: bool,
+    pub(crate) size_pct: bool,
+    pub(crate) fee_bps: bool,
+    pub(crate) entry_fee_tier: bool,
+    pub(crate) slippage_bps: bool,
+    pub(crate) funding_rate_bps: bool,
+    pub(crate) funding_interval_hours: bool,
+}
+
 pub struct BacktestOptions {
+    #[doc(hidden)]
+    pub explicit: ExplicitOptions,
     pub pair: String,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -498,6 +638,7 @@ pub struct BacktestOptions {
 impl BacktestOptions {
     pub fn new(pair: impl Into<String>) -> Self {
         Self {
+            explicit: ExplicitOptions::default(),
             pair: pair.into(),
             name: None,
             description: None,
@@ -560,12 +701,38 @@ impl BacktestOptions {
         self
     }
 
+    pub fn interval(mut self, value: impl Into<String>) -> Self {
+        self.interval = Some(value.into());
+        self
+    }
+
+    pub fn breakeven_offset_pct(mut self, value: f64) -> Self {
+        self.breakeven_offset_pct = Some(value);
+        self
+    }
+
+    pub fn enable_liquidation(mut self, value: bool) -> Self {
+        self.enable_liquidation = value;
+        self
+    }
+
+    pub fn allow_flip(mut self, value: bool) -> Self {
+        self.allow_flip = value;
+        self
+    }
+
+    pub fn maintenance_margin_pct(mut self, value: f64) -> Self {
+        self.maintenance_margin_pct = value;
+        self
+    }
+
     pub fn initial_cash(mut self, cash: f64) -> Self {
         self.initial_cash = cash;
         self
     }
 
     pub fn size_pct(mut self, pct: f64) -> Self {
+        self.explicit.size_pct = true;
         self.size_pct = pct;
         self
     }
@@ -576,6 +743,7 @@ impl BacktestOptions {
     }
 
     pub fn leverage(mut self, lev: f64) -> Self {
+        self.explicit.leverage = true;
         self.leverage = lev;
         self
     }
@@ -586,6 +754,7 @@ impl BacktestOptions {
     }
 
     pub fn fee_bps(mut self, bps: f64) -> Self {
+        self.explicit.fee_bps = true;
         self.fee_bps = bps;
         self
     }
@@ -600,17 +769,30 @@ impl BacktestOptions {
         self
     }
 
+    pub fn entry_fee_tier(mut self, tier: FeeTier) -> Self {
+        self.explicit.entry_fee_tier = true;
+        self.entry_fee_tier = tier;
+        self
+    }
+
+    pub fn tp_fee_tier(mut self, tier: FeeTier) -> Self {
+        self.tp_fee_tier = Some(tier);
+        self
+    }
+
     pub fn exit_fee_tier(mut self, tier: FeeTier) -> Self {
         self.exit_fee_tier = tier;
         self
     }
 
     pub fn slippage_bps(mut self, bps: f64) -> Self {
+        self.explicit.slippage_bps = true;
         self.slippage_bps = bps;
         self
     }
 
     pub fn funding_rate_bps(mut self, bps: f64) -> Self {
+        self.explicit.funding_rate_bps = true;
         self.funding_rate_bps = bps;
         self
     }
@@ -631,6 +813,7 @@ impl BacktestOptions {
     }
 
     pub fn funding_interval_hours(mut self, hours: f64) -> Self {
+        self.explicit.funding_interval_hours = true;
         self.funding_interval_hours = hours;
         self
     }
@@ -652,6 +835,26 @@ impl BacktestOptions {
 
     pub fn take_profit_atr(mut self, mult: f64) -> Self {
         self.take_profit_atr = Some(mult);
+        self
+    }
+
+    pub fn atr_period(mut self, period: usize) -> Self {
+        self.atr_period = period;
+        self
+    }
+
+    pub fn fill_on(mut self, fill: FillOn) -> Self {
+        self.fill_on = fill;
+        self
+    }
+
+    pub fn walk_forward_folds(mut self, count: usize) -> Self {
+        self.walk_forward_folds = Some(count);
+        self
+    }
+
+    pub fn trailing_activation_pct(mut self, pct: f64) -> Self {
+        self.trailing_activation_pct = Some(pct);
         self
     }
 
@@ -741,12 +944,15 @@ pub struct DataframeTrade {
 #[serde(rename_all = "camelCase")]
 pub struct WalkForwardFold {
     pub fold: usize,
+    #[serde(rename = "from", alias = "fromIso")]
     pub from_iso: String,
+    #[serde(rename = "through", alias = "toIso")]
     pub to_iso: String,
+    pub bars: usize,
     pub return_pct: f64,
     pub buy_hold_pct: f64,
     pub max_drawdown_pct: f64,
-    pub sharpe: f64,
+    pub sharpe: Option<f64>,
     pub trades: usize,
     pub win_rate: Option<f64>,
     pub win_rate_pct: Option<f64>,
@@ -760,24 +966,27 @@ pub struct DataframeBacktestStats {
     pub pnl_usd: f64,
     pub return_pct: f64,
     pub buy_hold_pct: f64,
+    pub buy_hold_equity: f64,
     pub alpha_pct: f64,
     pub max_drawdown_pct: f64,
-    pub sharpe: f64,
-    pub sortino: f64,
-    pub calmar: f64,
+    pub sharpe: Option<f64>,
+    pub sortino: Option<f64>,
+    pub calmar: Option<f64>,
     pub profit_factor: Option<f64>,
     pub win_rate: Option<f64>,
     pub win_rate_pct: Option<f64>,
     pub position_win_rate_pct: Option<f64>,
+    pub wins: usize,
+    pub losses: usize,
     pub closed_trades: usize,
     pub completed_positions: usize,
     pub partial_exits: usize,
     pub liquidations: usize,
-    pub avg_leverage: f64,
-    pub max_leverage: f64,
-    pub avg_win_pct: f64,
-    pub avg_loss_pct: f64,
-    pub avg_hold_bars: f64,
+    pub avg_leverage: Option<f64>,
+    pub max_leverage: Option<f64>,
+    pub avg_win_pct: Option<f64>,
+    pub avg_loss_pct: Option<f64>,
+    pub avg_hold_bars: Option<f64>,
     pub total_fees_usd: f64,
     pub total_funding_usd: f64,
     pub bars: usize,
@@ -809,12 +1018,23 @@ pub struct DataframeBacktestResult {
     pub taker_fee_bps: f64,
     pub slippage_bps: f64,
     pub funding_rate_bps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funding_rate_column: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funding_rate_unit: Option<FundingRateUnit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funding_price_column: Option<String>,
     pub leverage: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leverage_column: Option<String>,
     pub stats: DataframeBacktestStats,
     pub bars: Vec<DataframeBar>,
     pub trades: Vec<DataframeTrade>,
     pub equity_curve: Vec<(String, f64)>,
     pub benchmark_curve: Vec<(String, f64)>,
+    pub drawdown_curve: Vec<(String, f64)>,
+    pub funding_interval_hours: f64,
+    pub fill_on: FillOn,
     pub walk_forward_folds: Vec<WalkForwardFold>,
     pub flow_summary: FlowBlockSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -861,54 +1081,36 @@ fn parse_strict_number(raw: &str) -> Option<f64> {
     }
 }
 
-fn parse_timestamp_ms(raw: &CellValue, row_index: usize) -> Result<i64> {
-    match raw {
-        CellValue::Number(n) if n.is_finite() => {
-            let ms = if n.abs() < 1e11 { n * 1000.0 } else { *n };
-            Ok(ms.round() as i64)
+fn parse_timestamp(raw: &CellValue, row: usize) -> Result<DateTime<Utc>> {
+    let invalid =
+        || DefianceError::InvalidInput(format!("Row {row}: invalid or missing timestamp"));
+    let dt = match raw {
+        CellValue::String(s) if parse_strict_number(s).is_none() => {
+            let s = s.trim();
+            if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+                dt.to_utc()
+            } else if let Ok(day) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                day.and_hms_opt(0, 0, 0).ok_or_else(invalid)?.and_utc()
+            } else {
+                let normalized = s.replace(' ', "T");
+                NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
+                    .or_else(|_| NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M"))
+                    .map_err(|_| invalid())?
+                    .and_utc()
+            }
         }
-        CellValue::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err(DefianceError::InvalidInput(format!(
-                    "Row {row_index}: empty timestamp"
-                )));
-            }
-            if let Some(n) = parse_strict_number(trimmed) {
-                let ms = if n.abs() < 1e11 { n * 1000.0 } else { n };
-                return Ok(ms.round() as i64);
-            }
-            if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                return Ok(dt.with_timezone(&Utc).timestamp_millis());
-            }
-            let normalized = trimmed.replace(' ', "T");
-            if let Ok(dt) = DateTime::parse_from_rfc3339(&format!("{normalized}Z")) {
-                return Ok(dt.with_timezone(&Utc).timestamp_millis());
-            }
-            if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-                return Ok(Utc.from_utc_datetime(&ndt).timestamp_millis());
-            }
-            if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-                if let Some(ndt) = nd.and_hms_opt(0, 0, 0) {
-                    return Ok(Utc.from_utc_datetime(&ndt).timestamp_millis());
-                }
-            }
-            Err(DefianceError::InvalidInput(format!(
-                "Row {row_index}: invalid timestamp ({trimmed})"
-            )))
+        CellValue::Number(_) | CellValue::String(_) => {
+            let n = raw.as_f64().ok_or_else(invalid)?;
+            let ms = if n.abs() < 1e11 { n * 1_000.0 } else { n };
+            DateTime::from_timestamp_millis(ms.round() as i64).ok_or_else(invalid)?
         }
-        _ => Err(DefianceError::InvalidInput(format!(
-            "Row {row_index}: invalid or missing timestamp"
-        ))),
+        _ => return Err(invalid()),
+    };
+    // Stay within the shared ISO calendar supported by all three runtimes.
+    if !(-62_135_596_800_000..253_402_300_800_000).contains(&dt.timestamp_millis()) {
+        return Err(invalid());
     }
-}
-
-fn format_iso_ms(ts_ms: i64) -> String {
-    let dt = Utc
-        .timestamp_millis_opt(ts_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-    dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    Ok(dt)
 }
 
 fn split_csv_line(line: &str) -> Result<Vec<String>> {
@@ -954,7 +1156,7 @@ fn parse_csv_rows(csv: &str) -> Result<Vec<DataframeRow>> {
             "CSV dataframe must contain a header row and at least one data row.".to_string(),
         ));
     }
-    let headers: Vec<String> = split_csv_line(lines[0])?
+    let headers: Vec<String> = split_csv_line(lines[0].trim_start_matches('\u{feff}'))?
         .into_iter()
         .map(|h| h.trim_matches('"').trim().to_string())
         .collect();
@@ -1001,6 +1203,29 @@ fn parse_csv_rows(csv: &str) -> Result<Vec<DataframeRow>> {
 fn normalize_to_rows(input: &DataframeInput) -> Result<Vec<DataframeRow>> {
     match input {
         DataframeInput::Rows(r) => Ok(r.clone()),
+        DataframeInput::Bars(bars) => bars
+            .iter()
+            .map(|bar| {
+                let mut row = bar.features.clone();
+                let ts =
+                    DateTime::from_timestamp_millis(bar.ts).ok_or_else(|| invalid("timestamp"))?;
+                row.insert(
+                    "ts".into(),
+                    ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                        .into(),
+                );
+                for (k, v) in [
+                    ("open", bar.open),
+                    ("high", bar.high),
+                    ("low", bar.low),
+                    ("close", bar.close),
+                    ("volume", bar.volume),
+                ] {
+                    row.insert(k.into(), v.into());
+                }
+                Ok(row)
+            })
+            .collect(),
         DataframeInput::Csv(s) => parse_csv_rows(s),
         DataframeInput::Columns(cols) => {
             if cols.is_empty() {
@@ -1088,13 +1313,17 @@ pub fn parse_dataframe(input: &DataframeInput) -> Result<Vec<DataframeBar>> {
         let ts_key = find_key(row, TS_KEYS).ok_or_else(|| {
             DefianceError::InvalidInput(format!("Row {idx}: missing timestamp column"))
         })?;
-        let ts = parse_timestamp_ms(&row[ts_key], idx)?;
+        let instant = parse_timestamp(&row[ts_key], idx)?;
+        let ts = instant.timestamp_millis();
         let close_key = find_key(row, CLOSE_KEYS).ok_or_else(|| {
             DefianceError::InvalidInput(format!("Row {idx}: missing close/price column"))
         })?;
-        let close = row[close_key].as_f64().ok_or_else(|| {
-            DefianceError::InvalidInput(format!("Row {idx}: invalid close price"))
-        })?;
+        let close = row[close_key]
+            .as_f64()
+            .filter(|_| !matches!(row[close_key], CellValue::Bool(_)))
+            .ok_or_else(|| {
+                DefianceError::InvalidInput(format!("Row {idx}: invalid close price"))
+            })?;
         if close <= 0.0 {
             return Err(DefianceError::InvalidInput(format!(
                 "Row {idx}: close price must be positive"
@@ -1105,26 +1334,27 @@ pub fn parse_dataframe(input: &DataframeInput) -> Result<Vec<DataframeBar>> {
         let low_key = find_key(row, LOW_KEYS);
         let vol_key = find_key(row, VOL_KEYS);
 
-        let open = open_key
-            .and_then(|k| row[k].as_f64())
-            .filter(|v| *v > 0.0)
-            .unwrap_or(close);
-        let high = high_key
-            .and_then(|k| row[k].as_f64())
-            .filter(|v| *v > 0.0)
-            .unwrap_or_else(|| open.max(close));
-        let low = low_key
-            .and_then(|k| row[k].as_f64())
-            .filter(|v| *v > 0.0)
-            .unwrap_or_else(|| open.min(close));
-        let volume = vol_key
-            .and_then(|k| row[k].as_f64())
-            .filter(|v| *v >= 0.0)
-            .unwrap_or(0.0);
-
-        if high < low {
+        let field = |key: Option<&str>, fallback: f64, allow_zero: bool| -> Result<f64> {
+            let Some(k) = key else { return Ok(fallback) };
+            match &row[k] {
+                CellValue::Null => Ok(fallback),
+                CellValue::String(s) if s.is_empty() => Ok(fallback),
+                CellValue::Number(_) | CellValue::String(_) => row[k]
+                    .as_f64()
+                    .filter(|v| *v > 0. || (allow_zero && *v == 0.))
+                    .ok_or_else(|| DefianceError::InvalidInput(format!("Row {idx}: invalid {k}"))),
+                _ => Err(DefianceError::InvalidInput(format!(
+                    "Row {idx}: invalid {k}"
+                ))),
+            }
+        };
+        let open = field(open_key, close, false)?;
+        let high = field(high_key, open.max(close), false)?;
+        let low = field(low_key, open.min(close), false)?;
+        let volume = field(vol_key, 0., true)?;
+        if high < open.max(close) || low > open.min(close) {
             return Err(DefianceError::InvalidInput(format!(
-                "Row {idx}: high ({high}) < low ({low})"
+                "Row {idx}: inconsistent OHLC range."
             )));
         }
 
@@ -1144,7 +1374,7 @@ pub fn parse_dataframe(input: &DataframeInput) -> Result<Vec<DataframeBar>> {
         bars.push(DataframeBar {
             index: idx,
             ts,
-            iso: format_iso_ms(ts),
+            iso: instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             open,
             high,
             low,
@@ -1170,13 +1400,16 @@ pub fn parse_dataframe(input: &DataframeInput) -> Result<Vec<DataframeBar>> {
 }
 
 fn read_bar_column(bar: &DataframeBar, column: &str) -> Option<f64> {
-    match column {
-        "open" => Some(bar.open),
-        "high" => Some(bar.high),
-        "low" => Some(bar.low),
-        "close" => Some(bar.close),
-        "volume" => Some(bar.volume),
-        _ => bar.features.get(column).and_then(CellValue::as_f64),
+    match column.to_ascii_lowercase().as_str() {
+        "open" | "o" => Some(bar.open),
+        "high" | "h" => Some(bar.high),
+        "low" | "l" => Some(bar.low),
+        "close" | "c" => Some(bar.close),
+        "volume" | "v" => Some(bar.volume),
+        _ => bar.features.get(column).and_then(|v| match v {
+            CellValue::Bool(_) => None,
+            _ => v.as_f64(),
+        }),
     }
 }
 
@@ -1201,7 +1434,9 @@ fn compute_causal_atr(
             tr[i] = hl;
         } else {
             let pc = bars[i - 1].close;
-            tr[i] = hl.max((bars[i].high - pc).abs()).max((bars[i].low - pc).abs());
+            tr[i] = hl
+                .max((bars[i].high - pc).abs())
+                .max((bars[i].low - pc).abs());
         }
     }
     if n < p {
@@ -1221,29 +1456,29 @@ fn compute_causal_atr(
 }
 
 fn detect_interval(bars: &[DataframeBar]) -> (String, f64) {
-    let mut diffs: Vec<i64> = bars.windows(2).map(|w| w[1].ts - w[0].ts).collect();
+    let mut diffs: Vec<i64> = bars
+        .windows(2)
+        .take(63)
+        .map(|w| w[1].ts - w[0].ts)
+        .collect();
     diffs.sort_unstable();
-    let med = *diffs.get(diffs.len() / 2).unwrap_or(&3_600_000);
-    let sec = (med as f64 / 1000.0).max(1.0);
-    let bars_per_year = (365.25 * 86_400.0) / sec;
-    let label = if med <= 90_000 {
-        "1m"
-    } else if med <= 600_000 {
-        "5m"
-    } else if med <= 1_800_000 {
-        "15m"
-    } else if med <= 5_400_000 {
-        "1h"
-    } else if med <= 21_600_000 {
-        "4h"
-    } else if med <= 43_200_000 {
-        "8h"
-    } else if med <= 172_800_000 {
-        "1d"
-    } else {
-        "1w"
-    };
-    (label.to_string(), bars_per_year)
+    let median = diffs[diffs.len() / 2];
+    let units = [
+        (604800000, "w"),
+        (86400000, "d"),
+        (3600000, "h"),
+        (60000, "m"),
+        (1000, "s"),
+        (1, "ms"),
+    ];
+    let (unit, suffix) = units
+        .into_iter()
+        .find(|(unit, _)| median % unit == 0)
+        .unwrap();
+    (
+        format!("{}{suffix}", median / unit),
+        (365.25 * 86_400_000.0 / median as f64).max(1.0),
+    )
 }
 
 fn eval_rule(op: RuleOperator, cur: f64, prev: Option<f64>, threshold: f64) -> bool {
@@ -1252,36 +1487,54 @@ fn eval_rule(op: RuleOperator, cur: f64, prev: Option<f64>, threshold: f64) -> b
         RuleOperator::Gte => cur >= threshold,
         RuleOperator::Lt => cur < threshold,
         RuleOperator::Lte => cur <= threshold,
-        RuleOperator::CrossAbove => prev.map(|p| p <= threshold && cur > threshold).unwrap_or(false),
-        RuleOperator::CrossBelow => prev.map(|p| p >= threshold && cur < threshold).unwrap_or(false),
+        RuleOperator::CrossAbove => prev
+            .map(|p| p <= threshold && cur > threshold)
+            .unwrap_or(false),
+        RuleOperator::CrossBelow => prev
+            .map(|p| p >= threshold && cur < threshold)
+            .unwrap_or(false),
     }
 }
 
-fn eval_signal_column(bar: &DataframeBar, col: &str) -> Option<SignalOrder> {
-    let cell = bar.features.get(col)?;
-    match cell {
-        CellValue::Null => None,
-        CellValue::Number(n) if n.is_finite() => {
-            if *n > 0.0 {
-                Some(SignalOrder::long().reason(format!("{col} > 0")))
-            } else if *n < 0.0 {
-                Some(SignalOrder::short().reason(format!("{col} < 0")))
-            } else {
-                Some(SignalOrder::close().reason(format!("{col} == 0")))
-            }
+fn eval_signal_column(bar: &DataframeBar, col: &str) -> Result<Option<SignalOrder>> {
+    let Some(cell) = bar.features.get(col) else {
+        return Ok(None);
+    };
+    let (order, label) = match cell {
+        CellValue::Null => return Ok(None),
+        CellValue::Number(v) if !v.is_finite() => return Ok(None),
+        CellValue::String(s) if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("hold") => {
+            return Ok(None)
         }
-        CellValue::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "long" | "buy" => Some(SignalOrder::long().reason(format!("{col} = {s}"))),
-            "-1" | "short" | "sell" => Some(SignalOrder::short().reason(format!("{col} = {s}"))),
-            "0" | "close" | "flat" | "exit" => {
-                Some(SignalOrder::close().reason(format!("{col} = {s}")))
-            }
-            _ => None,
-        },
-        CellValue::Bool(true) => Some(SignalOrder::long().reason(format!("{col} = true"))),
-        CellValue::Bool(false) => Some(SignalOrder::close().reason(format!("{col} = false"))),
-        _ => None,
-    }
+        CellValue::String(s) if parse_strict_number(s).is_none() => {
+            let order = match s.trim().to_ascii_lowercase().as_str() {
+                "long" | "buy" | "true" => SignalOrder::long(),
+                "short" | "sell" => SignalOrder::short(),
+                "close" | "flat" | "exit" | "false" => SignalOrder::close(),
+                _ => {
+                    return Err(DefianceError::InvalidInput(format!(
+                        "Unknown signal in {col} at {}",
+                        bar.iso
+                    )))
+                }
+            };
+            (order, s.clone())
+        }
+        _ => {
+            let n = cell.as_f64().ok_or_else(|| {
+                DefianceError::InvalidInput(format!("Invalid signal at {}", bar.iso))
+            })?;
+            let order = if n > 0. {
+                SignalOrder::long()
+            } else if n < 0. {
+                SignalOrder::short()
+            } else {
+                SignalOrder::close()
+            };
+            (order, n.to_string())
+        }
+    };
+    Ok(Some(order.reason(format!("{col} = {label}"))))
 }
 
 #[derive(Debug, Clone)]
@@ -1371,9 +1624,12 @@ fn reached(delta: f64, level: f64) -> bool {
     delta >= -f64::EPSILON * 4.0 * level
 }
 
-fn compute_sharpe_and_sortino(curve: &[(String, f64)], bars_per_year: f64) -> (f64, f64) {
-    if curve.len() < 3 {
-        return (0.0, 0.0);
+fn compute_sharpe_and_sortino(
+    curve: &[(String, f64)],
+    bars_per_year: f64,
+) -> (Option<f64>, Option<f64>) {
+    if curve.len() < 4 {
+        return (None, None);
     }
     let mut rets = Vec::with_capacity(curve.len() - 1);
     for w in curve.windows(2) {
@@ -1381,14 +1637,14 @@ fn compute_sharpe_and_sortino(curve: &[(String, f64)], bars_per_year: f64) -> (f
             rets.push((w[1].1 - w[0].1) / w[0].1);
         }
     }
-    if rets.len() < 2 {
-        return (0.0, 0.0);
+    if rets.len() < 3 {
+        return (None, None);
     }
     let mean = rets.iter().sum::<f64>() / rets.len() as f64;
     let var = rets.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (rets.len() - 1) as f64;
     let std = var.sqrt();
     let ann = bars_per_year.sqrt();
-    let sharpe = if std > 1e-12 { (mean / std) * ann } else { 0.0 };
+    let sharpe = (std > 1e-12).then(|| (mean / std) * ann);
 
     let neg_sq: f64 = rets
         .iter()
@@ -1397,14 +1653,182 @@ fn compute_sharpe_and_sortino(curve: &[(String, f64)], bars_per_year: f64) -> (f
         .sum::<f64>()
         / rets.len() as f64;
     let down_std = neg_sq.sqrt();
-    let sortino = if down_std > 1e-12 {
-        (mean / down_std) * ann
-    } else if mean > 0.0 {
-        sharpe
-    } else {
-        0.0
-    };
+    let sortino = (down_std > 1e-12).then(|| (mean / down_std) * ann);
     (sharpe, sortino)
+}
+
+fn invalid(field: &str) -> DefianceError {
+    DefianceError::InvalidInput(format!("Invalid {field}. Check range and units."))
+}
+
+fn in_range(name: &str, value: Option<f64>, min: f64, max: f64) -> Result<()> {
+    if value.is_some_and(|v| !(min..=max).contains(&v)) {
+        return Err(invalid(name));
+    }
+    Ok(())
+}
+
+fn positive(name: &str, v: Option<f64>) -> Result<()> {
+    if v.is_some_and(|x| !x.is_finite() || x <= 0.) {
+        return Err(invalid(name));
+    }
+    Ok(())
+}
+
+fn validate_targets(targets: &[TakeProfitTarget]) -> Result<()> {
+    for t in targets {
+        let mut levels = [t.price, t.profit_pct, t.atr_multiple]
+            .into_iter()
+            .flatten();
+        let level = levels.next();
+        if level.is_none() || levels.next().is_some() {
+            return Err(invalid(
+                "take-profit target (choose exactly one price, profit_pct or atr_multiple)",
+            ));
+        }
+        positive("target price or distance", level)?;
+        in_range("close_pct", Some(t.close_pct), 0.01, 100.)?;
+    }
+    Ok(())
+}
+
+impl SignalOrder {
+    fn validate(&self) -> Result<()> {
+        in_range("size_pct", self.size_pct, 0.01, 100.)?;
+        positive("size_usd", self.size_usd)?;
+        in_range("leverage", self.leverage, 0.1, 200.)?;
+        in_range("pct", self.pct, 0.01, 100.)?;
+        in_range("pct_of_initial", self.pct_of_initial, 0.01, 100.)?;
+        if self.pct.is_some() && self.pct_of_initial.is_some() {
+            return Err(invalid("reduction (choose pct or pct_of_initial)"));
+        }
+        if self.side == SignalAction::Reduce && self.pct.is_none() && self.pct_of_initial.is_none()
+        {
+            return Err(invalid("reduce requires pct or pct_of_initial"));
+        }
+        if self.hold_bars == Some(0) {
+            return Err(invalid("hold_bars"));
+        }
+        in_range(
+            "breakeven_offset_pct",
+            self.breakeven_offset_pct,
+            -100.,
+            100.,
+        )?;
+        for (name, value) in [
+            ("stop_loss_price", self.stop_loss_price),
+            ("take_profit_price", self.take_profit_price),
+            ("stop_loss_pct", self.stop_loss_pct),
+            ("take_profit_pct", self.take_profit_pct),
+            ("stop_loss_atr", self.stop_loss_atr),
+            ("take_profit_atr", self.take_profit_atr),
+            ("trailing_stop_pct", self.trailing_stop_pct),
+            ("trailing_stop_atr", self.trailing_stop_atr),
+            ("trailing_activation_pct", self.trailing_activation_pct),
+            ("breakeven_trigger_pct", self.breakeven_trigger_pct),
+        ] {
+            positive(name, value)?;
+        }
+        validate_targets(self.take_profit_targets.as_deref().unwrap_or_default())
+    }
+}
+
+fn validate_options(o: &BacktestOptions, bars: &[DataframeBar]) -> Result<()> {
+    if o.pair.trim().is_empty() {
+        return Err(invalid("pair"));
+    }
+    if [
+        o.strategy.is_some(),
+        o.signal_column.is_some(),
+        o.rule.is_some(),
+    ]
+    .into_iter()
+    .filter(|&v| v)
+    .count()
+        != 1
+    {
+        return Err(DefianceError::InvalidInput(
+            "Provide exactly one of strategy, signal_column or rule.".into(),
+        ));
+    }
+    if let Some(r) = &o.rule {
+        if !r.threshold.is_finite()
+            || r.exit_threshold.is_some_and(|x| !x.is_finite())
+            || r.exit_threshold.is_some() != r.exit_operator.is_some()
+            || (r.exit_column.is_some() && r.exit_operator.is_none())
+        {
+            return Err(invalid("rule thresholds or exit operator"));
+        }
+    }
+    for col in [
+        o.signal_column.as_ref(),
+        o.leverage_column.as_ref(),
+        o.funding_rate_column.as_ref(),
+        o.funding_price_column.as_ref(),
+        o.atr_column.as_ref(),
+        o.rule.as_ref().map(|r| &r.column),
+        o.rule.as_ref().and_then(|r| r.exit_column.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let built_in = Some(col) != o.signal_column.as_ref()
+            && matches!(
+                col.to_ascii_lowercase().as_str(),
+                "close" | "high" | "low" | "open" | "volume" | "c" | "h" | "l" | "o" | "v"
+            );
+        if col.trim().is_empty()
+            || (!built_in && !bars.iter().any(|b| b.features.contains_key(col)))
+        {
+            return Err(DefianceError::InvalidInput(format!(
+                "Unknown dataframe column: {col}"
+            )));
+        }
+    }
+    positive("initial_cash", Some(o.initial_cash))?;
+    in_range("fee_bps", Some(o.fee_bps), 0., 10_000.)?;
+    in_range("maker_fee_bps", o.maker_fee_bps, 0., 10_000.)?;
+    in_range("taker_fee_bps", o.taker_fee_bps, 0., 10_000.)?;
+    if !(0.0..10_000.).contains(&o.slippage_bps) {
+        return Err(invalid("slippage_bps"));
+    }
+    if !o.funding_rate_bps.is_finite() {
+        return Err(invalid("funding_rate_bps"));
+    }
+    in_range(
+        "funding_interval_hours",
+        Some(o.funding_interval_hours),
+        0.25,
+        9_007_199_254_740_991. / 3_600_000.,
+    )?;
+    in_range(
+        "maintenance_margin_pct",
+        Some(o.maintenance_margin_pct),
+        0.,
+        50.,
+    )?;
+    if o.atr_period == 0 {
+        return Err(invalid("atr_period"));
+    }
+    // Defaults and per-signal overrides must accept exactly the same units.
+    SignalOrder {
+        size_pct: Some(o.size_pct),
+        size_usd: o.size_usd,
+        leverage: Some(o.leverage),
+        hold_bars: o.hold_bars,
+        breakeven_trigger_pct: o.breakeven_trigger_pct,
+        breakeven_offset_pct: o.breakeven_offset_pct,
+        take_profit_pct: o.take_profit_pct,
+        stop_loss_pct: o.stop_loss_pct,
+        stop_loss_atr: o.stop_loss_atr,
+        take_profit_atr: o.take_profit_atr,
+        trailing_stop_pct: o.trailing_stop_pct,
+        trailing_stop_atr: o.trailing_stop_atr,
+        trailing_activation_pct: o.trailing_activation_pct,
+        ..SignalOrder::long()
+    }
+    .validate()?;
+    validate_targets(o.take_profit_targets.as_deref().unwrap_or_default())
 }
 
 /// Run a strictly causal backtest on any custom OHLCV + feature dataframe.
@@ -1412,69 +1836,45 @@ pub fn backtest_dataframe(
     input: &DataframeInput,
     mut options: BacktestOptions,
 ) -> Result<DataframeBacktestResult> {
-    if options.pair.trim().is_empty() {
-        return Err(DefianceError::InvalidInput(
-            "pair is required (for example \"SOL-PERP\").".to_string(),
-        ));
-    }
-    if !options.initial_cash.is_finite() || options.initial_cash <= 0.0 {
-        return Err(DefianceError::InvalidInput(
-            "initial_cash must be positive.".to_string(),
-        ));
-    }
-    if !options.leverage.is_finite() || options.leverage < 0.1 || options.leverage > 200.0 {
-        return Err(DefianceError::InvalidInput(
-            "leverage must be between 0.1 and 200.".to_string(),
-        ));
-    }
-    if options.strategy.is_none()
-        && options.signal_column.is_none()
-        && options.rule.is_none()
-        && options.prompt.is_none()
-    {
-        return Err(DefianceError::InvalidInput(
-            "Provide strategy, signal_column, rule, or prompt.".to_string(),
-        ));
-    }
-
     let bars = parse_dataframe(input)?;
-    let compiled_prompt = if let Some(ref p) = options.prompt {
-        let plan = compile_prompt(&bars, p)?;
+    let compiled_prompt = if let Some(ref prompt) = options.prompt {
+        if options.strategy.is_some() || options.signal_column.is_some() || options.rule.is_some() {
+            return Err(DefianceError::InvalidInput(
+                "Provide exactly one of strategy, signal_column, rule or prompt.".into(),
+            ));
+        }
+        let plan = compile_prompt(&bars, prompt)?;
         apply_compiled_prompt(&mut options, &bars, &plan);
         Some(plan)
     } else {
         None
     };
-    if !options.leverage.is_finite() || options.leverage < 0.1 || options.leverage > 200.0 {
-        return Err(DefianceError::InvalidInput(
-            "leverage must be between 0.1 and 200.".to_string(),
-        ));
-    }
+    validate_options(&options, &bars)?;
     let (detected_interval, bars_per_year) = detect_interval(&bars);
     let interval = options.interval.clone().unwrap_or(detected_interval);
     let atr_series = compute_causal_atr(&bars, options.atr_period, options.atr_column.as_deref());
 
     let maker_fee_bps = options.maker_fee_bps.unwrap_or(options.fee_bps);
     let taker_fee_bps = options.taker_fee_bps.unwrap_or(options.fee_bps);
-    let default_tp_fee_tier = options.tp_fee_tier.unwrap_or_else(|| {
-        if options.maker_fee_bps.is_some() {
+    let default_tp_fee_tier = options
+        .tp_fee_tier
+        .unwrap_or(if options.maker_fee_bps.is_some() {
             FeeTier::Maker
         } else {
-            options.exit_fee_tier
-        }
-    });
-    let slippage_bps = options.slippage_bps.max(0.0);
+            FeeTier::Taker
+        });
+    let slippage_bps = options.slippage_bps;
     let funding_interval_ms = (options.funding_interval_hours * 3_600_000.0).round() as i64;
     let maint_rate = options.maintenance_margin_pct / 100.0;
 
     let strategy_title = if let Some(ref plan) = compiled_prompt {
         plan.summary.clone()
     } else if let Some(ref col) = options.signal_column {
-        format!("Signal ({col})")
+        format!("{col} signal")
     } else if let Some(ref r) = options.rule {
         format!("{} {:?}", r.column, r.operator)
     } else {
-        "Custom Strategy".to_string()
+        "Custom signal".to_string()
     };
     let strategy_subtitle = if compiled_prompt.is_some() {
         "Compiled from natural-language prompt".to_string()
@@ -1504,24 +1904,30 @@ pub fn backtest_dataframe(
         }
     };
 
-    let apply_exec_price = |raw_price: f64, side: TradeSide, is_entry: bool, tier: FeeTier| -> f64 {
-        if tier == FeeTier::Maker || slippage_bps <= 0.0 {
-            return raw_price;
-        }
-        let dir = if (side == TradeSide::Long && is_entry) || (side == TradeSide::Short && !is_entry)
-        {
-            1.0
-        } else {
-            -1.0
+    let apply_exec_price =
+        |raw_price: f64, side: TradeSide, is_entry: bool, tier: FeeTier| -> f64 {
+            if tier == FeeTier::Maker || slippage_bps <= 0.0 {
+                return raw_price;
+            }
+            let dir = if (side == TradeSide::Long && is_entry)
+                || (side == TradeSide::Short && !is_entry)
+            {
+                1.0
+            } else {
+                -1.0
+            };
+            raw_price * (1.0 + dir * (slippage_bps / 10_000.0))
         };
-        raw_price * (1.0 + dir * (slippage_bps / 10_000.0))
-    };
 
     let compute_liq = |pos: &InternalPosition| -> Option<f64> {
         if !options.enable_liquidation || pos.leverage <= 1.0 || pos.notional_usd <= 0.0 {
             return None;
         }
-        let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+        let dir = if pos.side == TradeSide::Long {
+            1.0
+        } else {
+            -1.0
+        };
         let eff_margin = pos.size_usd - pos.accrued_funding_usd;
         let px = pos.entry_price * (1.0 - dir * eff_margin / pos.notional_usd)
             / (1.0 - dir * maint_rate);
@@ -1533,7 +1939,11 @@ pub fn backtest_dataframe(
     };
 
     let compute_stop = |pos: &InternalPosition| -> Option<(f64, TradeExitReason)> {
-        let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+        let dir = if pos.side == TradeSide::Long {
+            1.0
+        } else {
+            -1.0
+        };
         let mut candidates: Vec<(f64, TradeExitReason)> = Vec::new();
         if let Some(p) = pos.stop_loss_price.filter(|x| x.is_finite() && *x > 0.0) {
             candidates.push((p, TradeExitReason::StopLoss));
@@ -1557,14 +1967,20 @@ pub fn backtest_dataframe(
             }
         }
         if pos.side == TradeSide::Long {
-            candidates.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))
+            candidates
+                .into_iter()
+                .reduce(|a, b| if b.0 > a.0 { b } else { a })
         } else {
             candidates.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))
         }
     };
 
     let compute_tp = |pos: &InternalPosition| -> Option<f64> {
-        let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+        let dir = if pos.side == TradeSide::Long {
+            1.0
+        } else {
+            -1.0
+        };
         let mut candidates: Vec<f64> = Vec::new();
         if let Some(p) = pos.take_profit_price.filter(|x| x.is_finite() && *x > 0.0) {
             candidates.push(p);
@@ -1610,7 +2026,12 @@ pub fn backtest_dataframe(
             }
         }
         pos.current_stop_price = compute_stop(pos).map(|(p, _)| p);
-        pos.current_take_profit_price = compute_tp(pos);
+        pos.current_take_profit_price = match (compute_tp(pos), pos.targets.get(pos.next_target)) {
+            (Some(px), Some(t)) if pos.side == TradeSide::Long => Some(px.min(t.level)),
+            (Some(px), Some(t)) => Some(px.max(t.level)),
+            (None, Some(t)) => Some(t.level),
+            (px, None) => px,
+        };
         pos.liquidation_price = compute_liq(pos);
         pos.remaining_pct = if pos.initial_size_usd > 0.0 {
             ((pos.size_usd / pos.initial_size_usd) * 100.0).clamp(0.0, 100.0)
@@ -1619,63 +2040,72 @@ pub fn backtest_dataframe(
         };
     };
 
-    let accrue_funding = |pos: &mut InternalPosition, prev: &DataframeBar, bar: &DataframeBar| -> Result<()> {
-        if funding_interval_ms <= 0 {
-            return Ok(());
-        }
-        let count = bar.ts.div_euclid(funding_interval_ms) - prev.ts.div_euclid(funding_interval_ms);
-        if count == 0 || (options.funding_rate_column.is_none() && options.funding_rate_bps == 0.0) {
-            return Ok(());
-        }
-        let on_boundary = bar.ts.rem_euclid(funding_interval_ms) == 0;
-        if (options.funding_rate_column.is_some() || options.funding_price_column.is_some())
-            && (!on_boundary || count != 1)
-        {
-            return Err(DefianceError::InvalidInput(
-                "Provide one row per UTC funding boundary when using settlement columns."
-                    .to_string(),
-            ));
-        }
-        let rate = if let Some(ref col) = options.funding_rate_column {
-            let raw = read_bar_column(bar, col).ok_or_else(|| {
-                DefianceError::InvalidInput(format!("Missing funding rate at {}", bar.iso))
-            })?;
-            match options.funding_rate_unit {
-                FundingRateUnit::Bps => raw / 10_000.0,
-                FundingRateUnit::Pct => raw / 100.0,
-                FundingRateUnit::Decimal => raw,
+    let accrue_funding =
+        |pos: &mut InternalPosition, prev: &DataframeBar, bar: &DataframeBar| -> Result<()> {
+            if funding_interval_ms <= 0 {
+                return Ok(());
             }
-        } else {
-            options.funding_rate_bps / 10_000.0
+            let count =
+                bar.ts.div_euclid(funding_interval_ms) - prev.ts.div_euclid(funding_interval_ms);
+            if count == 0
+                || (options.funding_rate_column.is_none() && options.funding_rate_bps == 0.0)
+            {
+                return Ok(());
+            }
+            let on_boundary = bar.ts.rem_euclid(funding_interval_ms) == 0;
+            if (options.funding_rate_column.is_some() || options.funding_price_column.is_some())
+                && (!on_boundary || count != 1)
+            {
+                return Err(DefianceError::InvalidInput(
+                    "Provide one row per UTC funding boundary when using settlement columns."
+                        .to_string(),
+                ));
+            }
+            let rate = if let Some(ref col) = options.funding_rate_column {
+                let raw = read_bar_column(bar, col).ok_or_else(|| {
+                    DefianceError::InvalidInput(format!("Missing funding rate at {}", bar.iso))
+                })?;
+                match options.funding_rate_unit {
+                    FundingRateUnit::Bps => raw / 10_000.0,
+                    FundingRateUnit::Pct => raw / 100.0,
+                    FundingRateUnit::Decimal => raw,
+                }
+            } else {
+                options.funding_rate_bps / 10_000.0
+            };
+            let current = if let Some(ref pcol) = options.funding_price_column {
+                read_bar_column(bar, pcol).ok_or_else(|| {
+                    DefianceError::InvalidInput(format!("Invalid funding price at {}", bar.iso))
+                })?
+            } else {
+                bar.open
+            };
+            if !current.is_finite() || current <= 0.0 {
+                return Err(DefianceError::InvalidInput(format!(
+                    "Invalid funding price at {}",
+                    bar.iso
+                )));
+            }
+            let marks = if on_boundary {
+                (count - 1) as f64 * prev.close + current
+            } else {
+                count as f64 * prev.close
+            };
+            let dir = if pos.side == TradeSide::Long {
+                1.0
+            } else {
+                -1.0
+            };
+            pos.accrued_funding_usd += dir * (pos.notional_usd / pos.entry_price) * marks * rate;
+            Ok(())
         };
-        let current = if let Some(ref pcol) = options.funding_price_column {
-            read_bar_column(bar, pcol).ok_or_else(|| {
-                DefianceError::InvalidInput(format!("Invalid funding price at {}", bar.iso))
-            })?
-        } else {
-            bar.open
-        };
-        if !current.is_finite() || current <= 0.0 {
-            return Err(DefianceError::InvalidInput(format!(
-                "Invalid funding price at {}",
-                bar.iso
-            )));
-        }
-        let marks = if on_boundary {
-            (count - 1) as f64 * prev.close + current
-        } else {
-            count as f64 * prev.close
-        };
-        let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
-        pos.accrued_funding_usd += dir * (pos.notional_usd / pos.entry_price) * marks * rate;
-        Ok(())
-    };
 
     let mut cash = options.initial_cash;
     let mut position: Option<InternalPosition> = None;
     let mut pending_order: Option<SignalOrder> = None;
     let mut total_fees_usd = 0.0_f64;
     let mut total_funding_usd = 0.0_f64;
+    let mut actual_sizing: Option<String> = None;
     let mut next_trade_id = 1_usize;
     let mut next_position_id = 1_usize;
     let mut trades: Vec<DataframeTrade> = Vec::new();
@@ -1695,7 +2125,11 @@ pub fn backtest_dataframe(
                     } else {
                         apply_exec_price($raw_px, pos.side, false, $tier)
                     };
-                    let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+                    let dir = if pos.side == TradeSide::Long {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                     let closed_size = pos.size_usd * actual_frac;
                     let closed_notional = pos.notional_usd * actual_frac;
                     let closed_entry_fee = pos.remaining_entry_fee_usd * actual_frac;
@@ -1724,6 +2158,15 @@ pub fn backtest_dataframe(
                     } else {
                         0.0
                     };
+                    if ![net_pnl, exit_price, closed_funding, exit_fee, ret_pct, cash]
+                        .iter()
+                        .all(|v| v.is_finite())
+                    {
+                        return Err(DefianceError::InvalidInput(format!(
+                            "Dataframe arithmetic overflow at {}",
+                            $bar.iso
+                        )));
+                    }
                     let trig: String = $override_reason
                         .or_else(|| pos.reason.clone())
                         .unwrap_or_else(|| strategy_title.clone());
@@ -1773,7 +2216,11 @@ pub fn backtest_dataframe(
     macro_rules! check_downside {
         ($bar:expr, $idx:expr, $at_open:expr) => {{
             if let Some(ref pos) = position {
-                let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+                let dir = if pos.side == TradeSide::Long {
+                    1.0
+                } else {
+                    -1.0
+                };
                 let price = if $at_open {
                     $bar.open
                 } else if pos.side == TradeSide::Long {
@@ -1783,13 +2230,9 @@ pub fn backtest_dataframe(
                 };
                 let liq = compute_liq(pos);
                 let stop = compute_stop(pos);
-                let liquidates = liq
-                    .map(|l| reached(dir * (l - price), l))
-                    .unwrap_or(false);
+                let liquidates = liq.map(|l| reached(dir * (l - price), l)).unwrap_or(false);
                 if liquidates
-                    && ($at_open
-                        || stop.is_none()
-                        || dir * (liq.unwrap() - stop.unwrap().0) >= 0.0)
+                    && ($at_open || stop.is_none() || dir * (liq.unwrap() - stop.unwrap().0) >= 0.0)
                 {
                     let fill_px = if $at_open { $bar.open } else { liq.unwrap() };
                     reduce_position!(
@@ -1822,7 +2265,11 @@ pub fn backtest_dataframe(
     macro_rules! check_profits {
         ($bar:expr, $idx:expr, $at_open:expr) => {{
             while let Some(ref pos) = position {
-                let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
+                let dir = if pos.side == TradeSide::Long {
+                    1.0
+                } else {
+                    -1.0
+                };
                 let price = if $at_open {
                     $bar.open
                 } else if pos.side == TradeSide::Long {
@@ -1896,65 +2343,70 @@ pub fn backtest_dataframe(
         }};
     }
 
-    let apply_update = |pos: &mut InternalPosition, order: &SignalOrder, bar_atr: Option<f64>| -> Result<()> {
-        let dir = if pos.side == TradeSide::Long { 1.0 } else { -1.0 };
-        if bar_atr.is_none()
-            && (order.stop_loss_atr.is_some()
-                || order.take_profit_atr.is_some()
-                || order.trailing_stop_atr.is_some())
-        {
-            return Err(DefianceError::InvalidInput(
-                "ATR required when updating an ATR-based exit.".to_string(),
-            ));
-        }
-        if let Some(v) = order.stop_loss_price {
-            pos.stop_loss_price = Some(v);
-        }
-        if let Some(v) = order.take_profit_price {
-            pos.take_profit_price = Some(v);
-        }
-        if let Some(v) = order.stop_loss_pct {
-            pos.stop_loss_pct = Some(v);
-        }
-        if let Some(v) = order.take_profit_pct {
-            pos.take_profit_pct = Some(v);
-        }
-        if let (Some(m), Some(a)) = (order.stop_loss_atr, bar_atr) {
-            pos.stop_loss_price = Some((pos.entry_price - dir * m * a).max(1e-9));
-        }
-        if let (Some(m), Some(a)) = (order.take_profit_atr, bar_atr) {
-            pos.take_profit_price = Some((pos.entry_price + dir * m * a).max(1e-9));
-        }
-        if let Some(v) = order.trailing_stop_pct {
-            pos.trailing_stop_pct = Some(v);
-        }
-        if let Some(v) = order.trailing_stop_atr {
-            pos.trailing_stop_atr = Some(v);
-        }
-        if let Some(v) = order.trailing_activation_pct {
-            pos.trailing_activation_pct = Some(v);
-        }
-        if (order.trailing_stop_pct.is_some() || order.trailing_stop_atr.is_some())
-            && pos.trailing_activation_pct.unwrap_or(0.0) <= 0.0
-            && !pos.wait_for_target
-        {
-            pos.trailing_active = true;
-        }
-        if let Some(v) = order.breakeven_trigger_pct {
-            pos.breakeven_trigger_pct = Some(v);
-        }
-        if let Some(v) = order.breakeven_offset_pct {
-            pos.breakeven_offset_pct = Some(v);
-        }
-        if order.move_stop_to_breakeven {
-            pos.breakeven_active = true;
-        }
-        if let Some(v) = order.hold_bars {
-            pos.hold_bars = Some(v);
-        }
-        sync_derived(pos, bar_atr);
-        Ok(())
-    };
+    let apply_update =
+        |pos: &mut InternalPosition, order: &SignalOrder, bar_atr: Option<f64>| -> Result<()> {
+            let dir = if pos.side == TradeSide::Long {
+                1.0
+            } else {
+                -1.0
+            };
+            if bar_atr.is_none()
+                && (order.stop_loss_atr.is_some()
+                    || order.take_profit_atr.is_some()
+                    || order.trailing_stop_atr.is_some())
+            {
+                return Err(DefianceError::InvalidInput(
+                    "ATR required when updating an ATR-based exit.".to_string(),
+                ));
+            }
+            if let Some(v) = order.stop_loss_price {
+                pos.stop_loss_price = Some(v);
+            }
+            if let Some(v) = order.take_profit_price {
+                pos.take_profit_price = Some(v);
+            }
+            if let Some(v) = order.stop_loss_pct {
+                pos.stop_loss_pct = Some(v);
+            }
+            if let Some(v) = order.take_profit_pct {
+                pos.take_profit_pct = Some(v);
+            }
+            if let (Some(m), Some(a)) = (order.stop_loss_atr, bar_atr) {
+                pos.stop_loss_price = Some((pos.entry_price - dir * m * a).max(1e-9));
+            }
+            if let (Some(m), Some(a)) = (order.take_profit_atr, bar_atr) {
+                pos.take_profit_price = Some((pos.entry_price + dir * m * a).max(1e-9));
+            }
+            if let Some(v) = order.trailing_stop_pct {
+                pos.trailing_stop_pct = Some(v);
+            }
+            if let Some(v) = order.trailing_stop_atr {
+                pos.trailing_stop_atr = Some(v);
+            }
+            if let Some(v) = order.trailing_activation_pct {
+                pos.trailing_activation_pct = Some(v);
+            }
+            if (order.trailing_stop_pct.is_some() || order.trailing_stop_atr.is_some())
+                && pos.trailing_activation_pct.unwrap_or(0.0) <= 0.0
+                && !pos.wait_for_target
+            {
+                pos.trailing_active = true;
+            }
+            if let Some(v) = order.breakeven_trigger_pct {
+                pos.breakeven_trigger_pct = Some(v);
+            }
+            if let Some(v) = order.breakeven_offset_pct {
+                pos.breakeven_offset_pct = Some(v);
+            }
+            if order.move_stop_to_breakeven {
+                pos.breakeven_active = true;
+            }
+            if let Some(v) = order.hold_bars {
+                pos.hold_bars = Some(v);
+            }
+            sync_derived(pos, bar_atr);
+            Ok(())
+        };
 
     macro_rules! execute_order {
         ($bar:expr, $idx:expr, $exec_px:expr, $order:expr) => {{
@@ -1973,17 +2425,15 @@ pub fn backtest_dataframe(
                 SignalAction::Reduce => {
                     if let Some(ref p) = position {
                         let tier = resolve_fee_tier(&$order, options.exit_fee_tier);
-                        let frac = if let Some(poi) = $order.pct_of_initial.filter(|x| *x > 0.0) {
+                        let frac = if let Some(poi) = $order.pct_of_initial {
                             let target_sz = p.initial_size_usd * (poi.min(100.0) / 100.0);
                             if p.size_usd > 0.0 {
                                 (target_sz / p.size_usd).min(1.0)
                             } else {
                                 1.0
                             }
-                        } else if let Some(pct) = $order.pct.filter(|x| *x > 0.0) {
-                            (pct / 100.0).min(1.0)
                         } else {
-                            1.0
+                            $order.pct.ok_or_else(||invalid("reduce pct"))? / 100.
                         };
                         let reason = if frac >= 0.999999 {
                             TradeExitReason::Signal
@@ -2024,21 +2474,13 @@ pub fn backtest_dataframe(
                         }
                     }
                     if should_open && cash > 0.0 {
-                        let lev = $order
-                            .leverage
-                            .or_else(|| {
-                                options
-                                    .leverage_column
-                                    .as_deref()
-                                    .and_then(|c| read_bar_column(&bars[decision], c))
-                            })
-                            .unwrap_or(options.leverage);
-                        if !lev.is_finite() || lev < 0.1 || lev > 200.0 {
-                            return Err(DefianceError::InvalidInput(format!(
-                                "Expected leverage between 0.1 and 200 on the signal row at {}",
-                                bars[decision].iso
-                            )));
-                        }
+                        let lev = match ($order.leverage, options.leverage_column.as_deref()) {
+                            (Some(v),_)=>Some(v),
+                            (None,Some(c))=>read_bar_column(&bars[decision],c),
+                            (None,None)=>Some(options.leverage),
+                        }.filter(|v|(0.1..=200.).contains(v)).ok_or_else(||DefianceError::InvalidInput(format!(
+                                "Expected leverage between 0.1 and 200 on the signal row at {}", bars[decision].iso
+                        )))?;
                         let entry_tier = resolve_fee_tier(&$order, options.entry_fee_tier);
                         let entry_fee_rate = fee_rate_for(entry_tier);
                         let entry_price = apply_exec_price($exec_px, side, true, entry_tier);
@@ -2049,16 +2491,22 @@ pub fn backtest_dataframe(
                                 None
                             }
                         });
-                        let allocated = match req_usd.filter(|x| x.is_finite() && *x > 0.0) {
+                        let allocated = match req_usd {
                             Some(usd) => cash.min(usd),
                             None => {
-                                let sp = $order.size_pct.unwrap_or(options.size_pct).clamp(0.01, 100.0);
+                                let sp = $order.size_pct.unwrap_or(options.size_pct);
                                 cash * (sp / 100.0)
                             }
                         };
                         if allocated > 0.0 {
+                            let label=if req_usd.is_some(){format!("{allocated} USD")} else {format!("{}%", $order.size_pct.unwrap_or(options.size_pct))};
+                            if actual_sizing.as_ref().is_some_and(|s|s!=&label) {actual_sizing=Some("variable".into());}
+                            else {actual_sizing=Some(label);}
                             let size_usd = allocated / (1.0 + lev * entry_fee_rate);
                             let notional_usd = size_usd * lev;
+                            if !(notional_usd.is_finite() && notional_usd > 0.0 && entry_price.is_finite() && entry_price > 0.0) {
+                                return Err(DefianceError::InvalidInput(format!("Invalid entry price or notional at {}", $bar.iso)));
+                            }
                             let entry_fee = allocated - size_usd;
                             cash = (cash - allocated).max(0.0);
                             total_fees_usd += entry_fee;
@@ -2316,6 +2764,7 @@ pub fn backtest_dataframe(
                 index: i,
                 history: &bars[..=i],
                 prev_bar,
+                bars_in_position: position.as_ref().map_or(0, |p| i - p.entry_index),
                 position: cur_snap.as_ref(),
                 cash,
                 equity: cur_equity,
@@ -2325,49 +2774,42 @@ pub fn backtest_dataframe(
             };
             cb(bar, &ctx)
         } else if let Some(ref col) = options.signal_column {
-            eval_signal_column(bar, col)
+            eval_signal_column(bar, col)?
         } else if let Some(ref rule) = options.rule {
-            let cur_val = read_bar_column(bar, &rule.column);
-            let prev_val = prev_bar.and_then(|pb| read_bar_column(pb, &rule.column));
-            match cur_val {
-                Some(cv) => {
-                    if position.is_none() && eval_rule(rule.operator, cv, prev_val, rule.threshold)
-                    {
-                        let act = if rule.side == TradeSide::Long {
-                            SignalAction::Long
-                        } else {
-                            SignalAction::Short
-                        };
-                        Some(SignalOrder::new(act).reason(format!(
-                            "{} {:?} {}",
-                            rule.column, rule.operator, rule.threshold
-                        )))
-                    } else if position.is_some() {
-                        if let (Some(ex_op), Some(ex_thr)) =
-                            (rule.exit_operator, rule.exit_threshold)
-                        {
-                            if eval_rule(ex_op, cv, prev_val, ex_thr) {
-                                Some(SignalOrder::close().reason(format!(
-                                    "{} {:?} {}",
-                                    rule.column, ex_op, ex_thr
-                                )))
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-                None => None,
+            let matches = |column: &str, op: RuleOperator, threshold: f64| {
+                let previous = prev_bar.and_then(|pb| read_bar_column(pb, column));
+                read_bar_column(bar, column)
+                    .is_some_and(|current| eval_rule(op, current, previous, threshold))
+            };
+            if position.is_none() && matches(&rule.column, rule.operator, rule.threshold) {
+                let order = match rule.side {
+                    TradeSide::Long => SignalOrder::long(),
+                    TradeSide::Short => SignalOrder::short(),
+                };
+                Some(order.reason(format!(
+                    "{} {:?} {}",
+                    rule.column, rule.operator, rule.threshold
+                )))
+            } else if position.is_some() {
+                rule.exit_operator
+                    .zip(rule.exit_threshold)
+                    .and_then(|(op, threshold)| {
+                        let column = rule.exit_column.as_ref().unwrap_or(&rule.column);
+                        matches(column, op, threshold).then(|| {
+                            SignalOrder::close().reason(format!("{column} {op:?} {threshold}"))
+                        })
+                    })
+            } else {
+                None
             }
         } else {
             None
         };
 
         if let Some(sig) = signal {
+            if options.strategy.is_some() {
+                sig.validate()?;
+            }
             if sig.side == SignalAction::Update {
                 if let Some(ref mut p) = position {
                     apply_update(p, &sig, bar_atr)?;
@@ -2380,7 +2822,8 @@ pub fn backtest_dataframe(
                     && position
                         .as_ref()
                         .map(|p| {
-                            let same = (p.side == TradeSide::Long && sig.side == SignalAction::Long)
+                            let same = (p.side == TradeSide::Long
+                                && sig.side == SignalAction::Long)
                                 || (p.side == TradeSide::Short && sig.side == SignalAction::Short);
                             same || !options.allow_flip
                         })
@@ -2393,7 +2836,10 @@ pub fn backtest_dataframe(
 
         let close_eq = mark_eq(bar.close, &position, cash);
         let bench_eq = options.initial_cash * (bar.close / first_close);
-        if !close_eq.is_finite() || !bench_eq.is_finite() {
+        if !close_eq.is_finite()
+            || !bench_eq.is_finite()
+            || !(total_fees_usd + total_funding_usd).is_finite()
+        {
             return Err(DefianceError::InvalidInput(format!(
                 "Dataframe arithmetic overflow at {}",
                 bar.iso
@@ -2427,42 +2873,38 @@ pub fn backtest_dataframe(
         .unwrap_or(options.initial_cash);
     let pnl_usd = end_equity - options.initial_cash;
     let return_pct = (pnl_usd / options.initial_cash) * 100.0;
-    let buy_hold_pct = ((bars.last().unwrap().close - first_close) / first_close) * 100.0;
+    let buy_hold_equity = benchmark_curve.last().unwrap().1;
+    let buy_hold_pct = (buy_hold_equity - options.initial_cash) / options.initial_cash * 100.0;
     let alpha_pct = return_pct - buy_hold_pct;
-
     let mut peak = options.initial_cash;
     let mut max_dd = 0.0_f64;
-    for (_, eq) in &equity_curve {
-        if *eq > peak {
-            peak = *eq;
-        }
-        if peak > 0.0 {
-            max_dd = max_dd.max(((peak - *eq) / peak) * 100.0);
-        }
+    let mut drawdown_curve = Vec::with_capacity(equity_curve.len());
+    for (iso, eq) in &equity_curve {
+        peak = peak.max(*eq);
+        let dd = ((peak - *eq) / peak) * 100.0;
+        max_dd = max_dd.max(dd);
+        drawdown_curve.push((iso.clone(), dd));
     }
 
     let (sharpe, sortino) = compute_sharpe_and_sortino(&equity_curve, bars_per_year);
-    let span_years = ((bars.last().unwrap().ts - bars[0].ts) as f64) / (365.25 * 86_400_000.0);
-    let cagr_pct = if span_years >= 7.0 / 365.25 && end_equity > 0.0 {
+    let span_years =
+        ((bars.last().unwrap().ts - bars[0].ts) as f64 / (365.25 * 86_400_000.0)).max(1.0 / 365.0);
+    let annual_return = if span_years >= 0.25 && end_equity > 0.0 {
         ((end_equity / options.initial_cash).powf(1.0 / span_years) - 1.0) * 100.0
     } else {
-        return_pct
+        return_pct / span_years
     };
-    let calmar = if max_dd > 1e-9 {
-        cagr_pct / max_dd
-    } else {
-        0.0
-    };
+    let calmar = (max_dd > 0.01)
+        .then(|| annual_return / max_dd)
+        .filter(|r| r.is_finite());
 
     let closed_trades = trades.len();
     let wins: Vec<&DataframeTrade> = trades.iter().filter(|t| t.pnl_usd > 0.0).collect();
     let losses: Vec<&DataframeTrade> = trades.iter().filter(|t| t.pnl_usd <= 0.0).collect();
     let gross_profit: f64 = wins.iter().map(|t| t.pnl_usd).sum();
     let gross_loss: f64 = losses.iter().map(|t| t.pnl_usd.abs()).sum();
-    let profit_factor = if gross_loss > 1e-9 {
+    let profit_factor = if gross_loss > 0.0 {
         Some(gross_profit / gross_loss)
-    } else if gross_profit > 0.0 {
-        Some(99.99)
     } else {
         None
     };
@@ -2490,37 +2932,25 @@ pub fn backtest_dataframe(
         .iter()
         .filter(|t| t.exit_reason == TradeExitReason::Liquidation)
         .count();
-    let avg_leverage = if !pos_lev.is_empty() {
-        pos_lev.values().sum::<f64>() / pos_lev.len() as f64
-    } else {
-        options.leverage
+    let avg_leverage =
+        (!pos_lev.is_empty()).then(|| pos_lev.values().sum::<f64>() / pos_lev.len() as f64);
+    let max_leverage = pos_lev.values().copied().reduce(f64::max);
+    let mean_return = |fills: &[&DataframeTrade]| {
+        (!fills.is_empty())
+            .then(|| fills.iter().map(|t| t.return_pct).sum::<f64>() / fills.len() as f64)
     };
-    let max_leverage = pos_lev
-        .values()
-        .copied()
-        .fold(options.leverage, f64::max);
-    let avg_win_pct = if !wins.is_empty() {
-        wins.iter().map(|t| t.return_pct).sum::<f64>() / wins.len() as f64
-    } else {
-        0.0
-    };
-    let avg_loss_pct = if !losses.is_empty() {
-        losses.iter().map(|t| t.return_pct).sum::<f64>() / losses.len() as f64
-    } else {
-        0.0
-    };
-    let avg_hold_bars = if closed_trades > 0 {
-        trades.iter().map(|t| t.hold_bars as f64).sum::<f64>() / closed_trades as f64
-    } else {
-        0.0
-    };
+    let avg_win_pct = mean_return(&wins);
+    let avg_loss_pct = mean_return(&losses);
+    let avg_hold_bars = (closed_trades > 0)
+        .then(|| trades.iter().map(|t| t.hold_bars as f64).sum::<f64>() / closed_trades as f64);
 
     // Walk-forward folds
-    let requested_folds = options
-        .walk_forward_folds
-        .unwrap_or_else(|| if bars.len() >= 40 { 4 } else { 0 });
+    let requested_folds =
+        options
+            .walk_forward_folds
+            .unwrap_or(if bars.len() >= 40 { 4 } else { 0 });
     let mut walk_forward_folds = Vec::new();
-    if requested_folds >= 2 && bars.len() >= requested_folds * 5 {
+    if requested_folds >= 2 && requested_folds <= bars.len() / 4 {
         let fold_size = bars.len() / requested_folds;
         for f in 0..requested_folds {
             let start_idx = f * fold_size;
@@ -2573,6 +3003,7 @@ pub fn backtest_dataframe(
                 fold: f + 1,
                 from_iso: bars[start_idx].iso.clone(),
                 to_iso: bars[end_idx].iso.clone(),
+                bars: end_idx - start_idx + 1,
                 return_pct: if eq_start > 0.0 {
                     ((eq_end - eq_start) / eq_start) * 100.0
                 } else {
@@ -2596,12 +3027,21 @@ pub fn backtest_dataframe(
     let name = options
         .name
         .unwrap_or_else(|| format!("{pair} Custom Strategy"));
+    let effective_leverage = avg_leverage.unwrap_or(options.leverage);
+    let sizing = actual_sizing.unwrap_or_else(|| {
+        options
+            .size_usd
+            .map_or_else(|| format!("{}%", options.size_pct), |v| format!("{v} USD"))
+    });
+    let fee_text = if maker_fee_bps == taker_fee_bps {
+        format!("{taker_fee_bps} bps")
+    } else {
+        format!("{maker_fee_bps}/{taker_fee_bps} bps maker/taker")
+    };
     let description = options.description.unwrap_or_else(|| {
         format!(
-            "Backtests {pair} on {} {interval} bars with {:.1}x leverage and {:.1} bps fees.",
-            bars.len(),
-            avg_leverage,
-            taker_fee_bps
+            "Backtests {pair} on {} {interval} bars with {effective_leverage:.1}x leverage and {fee_text} fees.",
+            bars.len()
         )
     });
     let venue = options.venue.unwrap_or_else(|| "Custom Feed".to_string());
@@ -2611,7 +3051,7 @@ pub fn backtest_dataframe(
         strategy_title,
         strategy_subtitle,
         order_title: format!("Trade {pair}"),
-        order_subtitle: format!("{:.0}% margin at {:.1}x", options.size_pct, avg_leverage),
+        order_subtitle: format!("{sizing} at {effective_leverage:.1}x"),
     };
 
     let stats = DataframeBacktestStats {
@@ -2621,6 +3061,9 @@ pub fn backtest_dataframe(
         return_pct,
         buy_hold_pct,
         alpha_pct,
+        buy_hold_equity,
+        wins: wins.len(),
+        losses: losses.len(),
         max_drawdown_pct: max_dd,
         sharpe,
         sortino,
@@ -2651,12 +3094,22 @@ pub fn backtest_dataframe(
         description,
         interval,
         venue,
-        fee_bps: options.fee_bps,
+        fee_bps: taker_fee_bps,
         maker_fee_bps,
         taker_fee_bps,
         slippage_bps,
         funding_rate_bps: options.funding_rate_bps,
-        leverage: avg_leverage,
+        funding_rate_unit: options
+            .funding_rate_column
+            .as_ref()
+            .map(|_| options.funding_rate_unit),
+        funding_rate_column: options.funding_rate_column,
+        funding_price_column: options.funding_price_column,
+        leverage: options.leverage,
+        leverage_column: options.leverage_column,
+        fill_on: options.fill_on,
+        funding_interval_hours: options.funding_interval_hours,
+        drawdown_curve,
         stats,
         bars,
         trades,

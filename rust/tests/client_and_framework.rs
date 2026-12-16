@@ -1,3 +1,5 @@
+#![cfg(feature = "client")]
+
 use defiance::{
     check_live_action, core_plan, error_advice, format_usdc_units, is_stored_template_report,
     live_action_body, parse_sse_text, parse_usdc_units, validate_flow_graph, without_template_id,

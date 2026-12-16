@@ -27,6 +27,7 @@ class CompiledPromptPlan:
     summary: str
     entry_rules: tuple[PromptEntryRule, ...]
     exit_conditions: tuple[PromptCondition, ...]
+    exit_match_all: bool = True
     signal_column: str | None = None
     leverage: float | None = None
     leverage_column: str | None = None
@@ -92,17 +93,7 @@ def _extract_number_at(s: str) -> tuple[float, int] | None:
 
 def _available_columns(bars: Sequence[Any]) -> list[str]:
     cols = ["open", "high", "low", "close", "volume"]
-    seen: set[str] = set()
-    for bar in bars[:64]:
-        for k, v in bar.features.items():
-            if isinstance(v, (int, float, bool)) and not (isinstance(v, float) and not math.isfinite(v)):
-                seen.add(k)
-            elif isinstance(v, str) and v.strip():
-                try:
-                    if math.isfinite(float(v.strip())):
-                        seen.add(k)
-                except ValueError:
-                    pass
+    seen = {key for bar in bars for key in bar.features}
     return cols + sorted(seen)
 
 
@@ -112,25 +103,15 @@ def _match_column(raw: str, columns: Sequence[str]) -> str | None:
         return None
     if cleaned.lower() == "price":
         return "close"
-    for c in columns:
-        if c.lower() == cleaned.lower():
-            return c
+    if cleaned in columns:
+        return cleaned
     target = _norm_key(cleaned)
-    if not target:
-        return None
-    for c in columns:
-        if _norm_key(c) == target:
-            return c
-    if len(target) >= 3:
-        for c in columns[5:]:
-            cn = _norm_key(c)
-            if cn.startswith(target) or target.startswith(cn):
-                return c
-    return None
+    matches = [c for c in columns if target and _norm_key(c) == target]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _parse_derived(raw: str, columns: Sequence[str]) -> str | None:
-    cleaned = raw.strip().strip("(),.;")
+    cleaned = raw.strip().strip(",.;")
     for c in columns:
         if c.lower() == cleaned.lower():
             return c
@@ -212,7 +193,7 @@ def _parse_targets(lower: str) -> list[dict[str, Any]]:
         close_pct = float(m.group(1))
         profit_pct = float(m.group(2))
         if not (0 < close_pct <= 100 and profit_pct > 0):
-            continue
+            raise ValueError("Invalid take-profit target.")
         before = lower[: m.start()]
         clause_before = re.split(r"[,;]", before)[-1]
         if re.search(r"breakeven|break even|stop|leverage", clause_before):
@@ -295,7 +276,7 @@ def _fmt_obs(obs: str) -> str:
 
 
 def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPromptPlan:
-    trimmed = prompt.strip()
+    trimmed = prompt.strip().replace("×", "x").replace("≥", ">=").replace("≤", "<=")
     if not trimmed:
         raise ValueError("prompt must not be empty.")
     columns = _available_columns(bars)
@@ -308,38 +289,48 @@ def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPrompt
     m_lc = re.search(r"leverage\s+from\s+([a-z0-9_.-]+)", trimmed, re.I)
     if m_lc:
         leverage_column = _match_column(m_lc.group(1), columns)
-    if leverage_column is None:
-        m_lx = re.search(r"(\d+(?:\.\d+)?)x(?![a-z0-9]|\s*atr)", lower)
-        if m_lx:
-            v = float(m_lx.group(1))
-            if 0.1 <= v <= 200:
-                leverage = v
-        else:
-            m_lw = re.search(r"leverage\s*(?:of|at|:)?\s*(\d+(?:\.\d+)?)", lower)
-            if m_lw:
-                v = float(m_lw.group(1))
-                if 0.1 <= v <= 200:
-                    leverage = v
+        if not leverage_column:
+            raise ValueError(f"Unknown leverage column {m_lc.group(1)}")
+    else:
+        multiplier = re.search(r"([+-]?\d+(?:\.\d+)?)\s*x(?![a-z0-9]|\s*atr)", lower)
+        multiplier = multiplier or re.search(r"leverage\s*(?:of|at|:)?\s*([+-]?\d+(?:\.\d+)?)", lower)
+        if multiplier:
+            leverage = float(multiplier.group(1))
+            if not 0.1 <= leverage <= 200:
+                raise ValueError("Leverage must be between 0.1 and 200.")
 
-    size_pct = _find_pct_after(lower, ("size ", "margin ", "position size ")) or _find_pct_before(lower, "size") or _find_pct_before(lower, "margin")
-    if size_pct is not None and not (0.01 <= size_pct <= 100):
-        size_pct = None
+    size_pct = _find_pct_after(lower, ("size ", "margin ", "position size "))
+    if size_pct is None:
+        size_pct = _find_pct_before(lower, "size") or _find_pct_before(lower, "margin")
+    if size_pct is not None and not 0.01 <= size_pct <= 100:
+        raise ValueError("Invalid margin percentage.")
     m_usd = re.search(r"\$\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", lower)
     size_usd = float(re.sub(r"[$,\s]", "", m_usd.group(0))) if m_usd else None
 
+    if size_usd is not None and not size_usd > 0:
+        raise ValueError("Invalid margin amount.")
     maker_fee_bps = _find_bps(lower, ("maker fee", "maker"))
     taker_fee_bps = _find_bps(lower, ("taker fee", "taker"))
     fee_bps = _find_bps(lower, ("fees", "fee", "cost")) if maker_fee_bps is None and taker_fee_bps is None else None
     slippage_bps = _find_bps(lower, ("slippage", "slip"))
-    funding_rate_bps = _find_bps(lower, ("8h funding", "1h funding", "hourly funding", "funding rate", "funding"))
-
+    cadence = re.search(r"(\d+(?:\.\d+)?)\s*-?(?:h|hours?|hrs?)\s+funding\b", lower)
+    recurring = re.search(r"\bfunding(?:\s+rate)?(?:\s+from\s+[\w.-]+)?(?:\s+[+-]?\d+(?:\.\d+)?\s*bps?)?\s+every\s+(\d+(?:\.\d+)?)\s*(?:h|hours?|hrs?)\b", lower)
+    rate_text = lower.replace(cadence.group(), "funding", 1) if cadence else lower
+    funding_rate_bps = _find_bps(rate_text, ("hourly funding", "funding rate", "funding"))
+    if cadence and recurring and float(cadence.group(1)) != float(recurring.group(1)):
+        raise ValueError("Conflicting funding intervals.")
+    interval = cadence or recurring
+    funding_interval_hours = float(interval.group(1)) if interval else (1.0 if "hourly funding" in lower else None)
     funding_rate_column: str | None = None
-    m_fc = re.search(r"funding\s+from\s+([a-z0-9_.-]+)", trimmed, re.I)
+    m_fc = re.search(r"funding(?:\s+rate)?\s+from\s+([a-z0-9_.-]+)", trimmed, re.I)
     if m_fc:
         funding_rate_column = _match_column(m_fc.group(1), columns)
-    elif funding_rate_bps is None and re.search(r"(?:with|include)\s+funding", lower):
+        if not funding_rate_column:
+            raise ValueError(f"Unknown funding column {m_fc.group(1)}")
+    elif funding_rate_bps is None and (re.search(r"(?:with|include)\s+funding\b", lower) or interval or funding_interval_hours is not None):
         funding_rate_column = _match_column("funding_rate", columns) or _match_column("funding", columns)
-    funding_interval_hours = 1.0 if re.search(r"hourly funding|1h funding", lower) else (8.0 if re.search(r"8h funding|8-hour funding", lower) else None)
+        if not funding_rate_column:
+            raise ValueError("Specify a funding rate in bps or an available funding column.")
 
     trailing_stop_pct = _find_pct_after(lower, ("trailing stop", "trail remaining", "trail runner", "trail by", "trail")) or _find_pct_before(lower, "trailing stop") or _find_pct_before(lower, "trailing")
     trailing_stop_atr = _find_atr_after(lower, ("trailing stop", "trail by", "trail")) or _find_atr_before(lower, "trailing stop") or _find_atr_before(lower, "trailing")
@@ -351,33 +342,41 @@ def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPrompt
     targets = _parse_targets(lower)
 
     hold_bars: int | None = None
-    m_h = re.search(r"hold(?:ing)?\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*(days?|d\b|hours?|hrs?|h\b|weeks?|w\b|bars?)?", lower)
+    m_h = re.search(r"\bhold(?:ing)?\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*(days?|d\b|hours?|hrs?|h\b|weeks?|w\b|minutes?|mins?|m\b|seconds?|secs?|s\b|bars?)?", lower)
     if m_h:
         n = float(m_h.group(1))
+        if n <= 0:
+            raise ValueError("Hold duration must be positive.")
         u = (m_h.group(2) or "bars").lower()
         if u.startswith("d"):
-            hold_bars = max(1, round((n * 86_400_000) / bar_ms))
+            hold_bars = max(1, math.floor((n * 86_400_000) / bar_ms + 0.5))
         elif u.startswith("h"):
-            hold_bars = max(1, round((n * 3_600_000) / bar_ms))
+            hold_bars = max(1, math.floor((n * 3_600_000) / bar_ms + 0.5))
         elif u.startswith("w"):
-            hold_bars = max(1, round((n * 7 * 86_400_000) / bar_ms))
+            hold_bars = max(1, math.floor((n * 7 * 86_400_000) / bar_ms + 0.5))
         else:
-            hold_bars = max(1, round(n))
+            multiplier = 60_000 if u.startswith("m") else 1000 if u.startswith("s") else bar_ms
+            hold_bars = max(1, math.floor(n * multiplier / bar_ms + 0.5))
 
     entry_order_type = "limit" if re.search(r"limit order|limit entry|maker entry", lower) else None
 
     entry_seg = trimmed
     exit_conditions: list[PromptCondition] = []
-    for kw in ("close when ", "exit when ", "flatten when ", "close if ", "exit if "):
+    exit_match_all = True
+    for kw in ("close when ", "exit when ", "flatten when ", "close if ", "exit if ", "stop if ", "stop when "):
         pos = entry_seg.lower().find(kw)
         if pos == -1:
             continue
         after = entry_seg[pos + len(kw) :]
-        parts = after.split(",")
-        for p in re.split(r"\s+and\s+|\s*&\s*", parts[0], flags=re.I):
-            c = _parse_condition(p, columns)
-            if c:
-                exit_conditions.append(c)
+        parts = re.split(r"[,;]", after)
+        exit_match_all = not re.search(r"\bor\b", parts[0], re.I)
+        if not exit_match_all and re.search(r"\band\b|&", parts[0], re.I):
+            raise ValueError("Use either AND or OR in an exit rule.")
+        for part in re.split(r"\s+(?:and|or)\s+|\s*&\s*", parts[0], flags=re.I):
+            c = _parse_condition(part, columns)
+            if not c:
+                raise ValueError(f"Unsupported exit condition {part}")
+            exit_conditions.append(c)
         entry_seg = f"{entry_seg[:pos].strip()} {','.join(parts[1:])}"
 
     entry_rules: list[PromptEntryRule] = []
@@ -393,8 +392,17 @@ def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPrompt
         m_body = re.search(r"\b(?:when|if|after)\s+(.+)$", seg, re.I)
         body = m_body.group(1) if m_body else seg
         match_all = not (re.search(r"\bor\b", body, re.I) and not re.search(r"\band\b", body, re.I))
+        if re.search(r"\bor\b", body, re.I) and re.search(r"\band\b|&", body, re.I):
+            raise ValueError("Use either AND or OR in an entry rule.")
         parts = re.split(r"\s+and\s+|\s*&\s*" if match_all else r"\s+or\s+", body, flags=re.I)
-        conds = [c for p in parts if (c := _parse_condition(p, columns)) is not None]
+        conds = []
+        for part in parts:
+            c = _parse_condition(part, columns)
+            if c:
+                conds.append(c)
+            elif (re.search(r"[<>=]|\b(?:above|below|cross(?:es)?|greater|less|over|under)\b", part, re.I)
+                  or (m_body and not re.search(r"^\s*(?:hold(?:ing)?|trail|size|scale out|stop loss|take profit|move stop)\b", part, re.I))):
+                raise ValueError(f"Unsupported entry condition {part}")
         if conds:
             entry_rules.append(PromptEntryRule(side=side, match_all=match_all, conditions=tuple(conds)))
 
@@ -405,6 +413,8 @@ def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPrompt
                 signal_column = col
                 break
 
+    if signal_column is not None and exit_conditions:
+        raise ValueError("Use an entry rule with explicit exit conditions.")
     if not entry_rules and signal_column is None:
         raise ValueError(
             f"Could not compile an entry rule from prompt. Available dataframe columns: [{', '.join(columns)}]."
@@ -437,10 +447,11 @@ def compile_dataframe_prompt(bars: Sequence[Any], prompt: str) -> CompiledPrompt
         summary_parts.append(f"holding {hold_bars} bars")
 
     return CompiledPromptPlan(
-        prompt=trimmed,
+        prompt=prompt.strip(),
         summary=", ".join(summary_parts),
         entry_rules=tuple(entry_rules),
         exit_conditions=tuple(exit_conditions),
+        exit_match_all=exit_match_all,
         signal_column=signal_column,
         leverage=leverage,
         leverage_column=leverage_column,
@@ -568,7 +579,8 @@ def build_prompt_strategy(bars: Sequence[Any], plan: CompiledPromptPlan) -> Call
 
     def _strategy(bar: Any, ctx: Any) -> Any:
         if ctx.position is not None and plan.exit_conditions:
-            if all(eval_cond(c, bar, ctx) for c in plan.exit_conditions):
+            combine = all if plan.exit_match_all else any
+            if combine(eval_cond(c, bar, ctx) for c in plan.exit_conditions):
                 return {"side": "close", "reason": "Prompt exit condition"}
         for r in plan.entry_rules:
             hit = (

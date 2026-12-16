@@ -1,8 +1,8 @@
 [package]
 name = "defiance"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 description = "The Rust framework for agentic finance. Research, simulate, validate, and trade perpetuals, prediction markets, and LPs from one codebase."
 license = "MIT"
 repository = "https://github.com/defiance-eng/defiance"
@@ -20,9 +20,9 @@ futures-core = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "rustls-tls"], optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
-tokio = { version = "1", features = ["time", "sync"], optional = true }
+tokio = { version = "1", features = ["macros", "time", "sync"], optional = true }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 

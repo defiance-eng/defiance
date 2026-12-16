@@ -1,0 +1,35 @@
+{
+  "rows": [
+    { "ts": 1767225600000, "open": 100, "close": 100, "score":  2, "lev": 10, "signal": 1, "fr": 0 },
+    { "ts": 1767229200000, "open": 100, "close": 100, "score":  0, "lev":  1, "signal": null, "fr": 0 },
+    { "ts": 1767232800000, "open": 102, "close": 102, "score": -2, "lev":  1, "signal": 0, "fr": 0 },
+    { "ts": 1767236400000, "open": 103, "close": 103, "score":  0, "lev":  1, "signal": null, "fr": 0 },
+    { "ts": 1767240000000, "open": 104, "close": 104, "score":  0, "lev":  1, "signal": null, "fr": 0.0002 },
+    { "ts": 1767243600000, "open": 103, "close": 103, "score":  0, "lev":  1, "signal": null, "fr": 0 },
+    { "ts": 1767247200000, "open": 102, "close": 102, "score":  0, "lev":  1, "signal": null, "fr": 0 },
+    { "ts": 1767250800000, "open": 105, "close": 105, "score":  0, "lev":  1, "signal": null, "fr": 0 }
+  ],
+  "valid": [
+    { "prompt": "Long 14× when score ≥ 2, 0 bps fee", "stats": { "returnPct": 70, "avgLeverage": 14, "winRate": 100 } },
+    { "prompt": "Short 5x when score > 1, 0 bps fee", "stats": { "returnPct": -25, "avgLeverage": 5, "winRate": 0 } },
+    { "prompt": "Long when score > 1 and lev > 5, leverage from lev, 0 bps fees", "stats": { "returnPct": 50, "avgLeverage": 10 } },
+    { "prompt": "Long when score > 1, close when score > 5 or score < 0, 0 bps fee", "stats": { "returnPct": 3, "closedTrades": 1 } },
+    { "prompt": "Trade signal column, leverage from lev, 0 bps fee", "stats": { "returnPct": 30, "closedTrades": 1 } },
+    { "prompt": "Long when score > 1, 1 bps 4h funding, 0 bps fee", "stats": { "totalFundingUsd": 1.04, "pnlUsd": 498.96 } },
+    { "prompt": "Long when score > 1, leverage from lev, funding from fr every 4 hours, 0 bps fee", "stats": { "totalFundingUsd": 20.8, "pnlUsd": 4979.2 } },
+    { "prompt": "Long when score > 1, size $1,000.40, 2 bps maker, 4 bps taker", "stats": { "totalFeesUsd": 0.82, "pnlUsd": 49.18 } },
+    { "prompt": "Long when score > 1, size $1,000.20, maker entry, 2 bps maker, 4 bps taker", "stats": { "totalFeesUsd": 0.62, "pnlUsd": 49.38 } }
+  ],
+  "invalid": [
+    "Long when score > 1, leverage from leverTypo",
+    "Short when score > 1, funding from missing",
+    "Long when score > 1 and absent > 5",
+    "Long when score > 1, close when missing < 0",
+    "Long when score > 1 and lev > 2 or signal > 0",
+    "Long 201x when score > 1",
+    "Long 0x when score > 1",
+    "Short when score > 1, size 0%",
+    "Long when score > 1, size 200%",
+    "Long when score > 1, -2 bps maker, 4 bps taker"
+  ]
+}

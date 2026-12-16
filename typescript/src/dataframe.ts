@@ -80,9 +80,9 @@ export type SignalOrder = {
   side: TradeSide | "close" | "reduce" | "update";
   /** Fraction of current equity to allocate as margin (`0.01..100`, default uses backtest `sizePct`). */
   sizePct?: number;
-  /** Optional fixed USD margin allocation (overrides `sizePct` when set, capped at available cash). */
+  /** Optional fixed USD allocation including the entry fee (overrides `sizePct` when set, capped at available cash). */
   sizeUsd?: number;
-  /** For `side: "reduce"`, percentage of remaining position to close (`0.01..100`, default `100`). */
+  /** For `side: "reduce"`, percentage of remaining position to close (`0.01..100`). Specify this or `pctOfInitial`. */
   pct?: number;
   /** For `side: "reduce"`, percentage of initial position size to close (`0.01..100`, clamped to remaining). */
   pctOfInitial?: number;
@@ -131,6 +131,7 @@ export type SignalAction =
   | "short"
   | "close"
   | "flat"
+  | "hold"
   | SignalOrder
   | null
   | undefined;
@@ -456,8 +457,13 @@ export interface DataframeBacktestResult {
   makerFeeBps: number;
   takerFeeBps: number;
   slippageBps: number;
+  /** Constant setting. When leverageColumn is present, see each trade's leverage. */
   leverage: number;
+  leverageColumn?: string;
   fundingRateBps: number;
+  fundingRateColumn?: string;
+  fundingRateUnit?: FundingRateUnit;
+  fundingPriceColumn?: string;
   fundingIntervalHours: number;
   fillOn: "next_open" | "close";
   stats: DataframeBacktestStats;
@@ -757,7 +763,7 @@ function buildStrategyFromOptions(options: DataframeBacktestOptions): {
     return {
       fn: (bar) => {
         const raw = bar.features[col];
-        const numeric = toFiniteNumber(raw);
+        const numeric = typeof raw === "boolean" ? Number(raw) : toFiniteNumber(raw);
         if (numeric !== null) {
           if (numeric > 0) return { side: "long", reason: `${col} = ${raw}` };
           if (numeric < 0) return { side: "short", reason: `${col} = ${raw}` };
@@ -765,9 +771,9 @@ function buildStrategyFromOptions(options: DataframeBacktestOptions): {
         }
         if (typeof raw === "string") {
           const s = raw.trim().toLowerCase();
-          if (s === "buy" || s === "long") return { side: "long", reason: `${col} = ${raw}` };
+          if (s === "buy" || s === "long" || s === "true") return { side: "long", reason: `${col} = ${raw}` };
           if (s === "sell" || s === "short") return { side: "short", reason: `${col} = ${raw}` };
-          if (s === "close" || s === "flat" || s === "exit") return { side: "close", reason: col + " = " + raw };
+          if (s === "close" || s === "flat" || s === "exit" || s === "false") return { side: "close", reason: col + " = " + raw };
           if (s && s !== "hold") throw new RangeError("Unknown signal in " + col + " at " + bar.iso);
         }
         return null;
@@ -840,6 +846,9 @@ function validateOrder(order: Partial<SignalOrder>) {
   checkNumber("leverage", order.leverage, 0.1, 200);
   checkNumber("pct", order.pct, 0.01, 100);
   checkNumber("pctOfInitial", order.pctOfInitial, 0.01, 100);
+  if (order.side === "reduce" && order.pct == null && order.pctOfInitial == null) {
+    throw new RangeError("A reduction requires pct or pctOfInitial.");
+  }
   if (order.pct !== undefined && order.pctOfInitial !== undefined) throw new RangeError("Choose pct or pctOfInitial.");
   checkTier(order.feeTier);
   if (order.orderType !== undefined && !["market", "limit"].includes(order.orderType)) throw new RangeError("Invalid orderType.");
@@ -902,13 +911,14 @@ function validateOptions(options: DataframeBacktestOptions, bars: DataframeBar[]
 }
 
 function normalizeSignal(action: SignalAction): SignalOrder | null {
-  if (!action) return null;
+  if (action == null) return null;
   if (typeof action === "string") {
     const s = action.trim().toLowerCase();
     if (s === "buy" || s === "long") return { side: "long" };
     if (s === "sell" || s === "short") return { side: "short" };
     if (s === "close" || s === "flat") return { side: "close" };
-    return null;
+    if (s === "hold") return null;
+    throw new RangeError("Unknown strategy action: " + action);
   }
   const rawSide = String(action.side ?? "").trim().toLowerCase();
   if (rawSide === "buy" || rawSide === "long") return { ...action, side: "long" };
@@ -916,7 +926,8 @@ function normalizeSignal(action: SignalAction): SignalOrder | null {
   if (rawSide === "close" || rawSide === "flat") return { ...action, side: "close" };
   if (rawSide === "reduce" || rawSide === "partial" || rawSide === "scale_out") return { ...action, side: "reduce" };
   if (rawSide === "update" || rawSide === "modify") return { ...action, side: "update" };
-  return null;
+  if (rawSide === "hold") return null;
+  throw new RangeError("Unknown strategy action: " + rawSide);
 }
 
 function computeSharpeAndSortino(
@@ -1773,7 +1784,10 @@ export function backtestDataframe(
     takerFeeBps,
     slippageBps,
     leverage: defaultLeverage,
+    ...(options.leverageColumn ? { leverageColumn: options.leverageColumn } : {}),
     fundingRateBps: constantFundingRateBps,
+    ...(fundingRateColumn ? { fundingRateColumn, fundingRateUnit } : {}),
+    ...(options.fundingPriceColumn ? { fundingPriceColumn: options.fundingPriceColumn } : {}),
     fundingIntervalHours,
     fillOn,
     stats,

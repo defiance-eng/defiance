@@ -143,3 +143,34 @@ def test_parsed_bars_preserve_features_and_subminute_timestamps():
     replay = backtest_dataframe(bars, **opts)
     assert replay.trades == backtest_dataframe(source, **opts).trades
     assert replay.stats.return_pct == pytest.approx(20)
+
+
+PROMPTS = json.loads((Path(__file__).parents[2] / "fixtures" / "perp-prompts.json").read_text())
+
+
+def test_prompt_replays_share_sizing_signal_clocks_and_costs():
+    for case in PROMPTS["valid"]:
+        result = backtest_dataframe(PROMPTS["rows"], pair="TEST", prompt=case["prompt"])
+        for key, value in case["stats"].items():
+            assert getattr(result.stats, snake(key)) == pytest.approx(value, abs=1e-8), case["prompt"]
+    for prompt in PROMPTS["invalid"]:
+        with pytest.raises(ValueError):
+            backtest_dataframe(PROMPTS["rows"], pair="TEST", prompt=prompt)
+
+
+def test_explicit_defaults_override_prompt_leverage_costs_funding_and_size():
+    result = backtest_dataframe(
+        PROMPTS["rows"], pair="TEST",
+        prompt="Long when score > 1, leverage from lev, 1 bps 4h funding, 5 bps fees, size $500",
+        leverage=1, fee_bps=0, funding_interval_hours=8, size_pct=100,
+    )
+    assert result.stats.pnl_usd == pytest.approx(500)
+
+
+def test_invalid_callback_actions_never_become_implicit_holds_or_full_exits():
+    for order in ("lonng", {"side": "reduce"}, {"side": "reduc", "pct": 30}):
+        with pytest.raises(ValueError):
+            backtest_dataframe(PROMPTS["rows"], pair="TEST", strategy=lambda _, ctx: order if ctx.index else "long")
+    result = backtest_dataframe(rows([{"sig": True}, {"sig": False}, {"open": 101, "close": 101}]),
+                                pair="TEST", signal_column="sig", fee_bps=0)
+    assert result.stats.return_pct == pytest.approx(1)

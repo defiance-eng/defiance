@@ -1,6 +1,6 @@
 use crate::dataframe::{
-    BacktestOptions, CellValue, DataframeBar, FeeTier, FundingRateUnit, OrderType, RuleOperator,
-    SignalAction, SignalOrder, StrategyContext, TakeProfitTarget, TradeSide,
+    BacktestOptions, DataframeBar, FeeTier, OrderType, RuleOperator, SignalAction, SignalOrder,
+    StrategyContext, TakeProfitTarget, TradeSide,
 };
 use crate::error::{DefianceError, Result};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub struct CompiledPromptPlan {
     pub summary: String,
     pub entry_rules: Vec<PromptEntryRule>,
     pub exit_conditions: Vec<PromptCondition>,
+    #[serde(default = "default_match_all")]
+    pub exit_match_all: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_column: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +83,10 @@ pub struct CompiledPromptPlan {
     pub derived_columns: Vec<String>,
 }
 
+fn default_match_all() -> bool {
+    true
+}
+
 fn norm_key(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -108,7 +114,12 @@ fn extract_number_at(s: &str) -> Option<(f64, usize)> {
         } else if b == b'.' && !has_dot {
             has_dot = true;
             i += 1;
-        } else if b == b',' && has_digit && !has_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+        } else if b == b','
+            && has_digit
+            && !has_dot
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
             i += 1;
         } else {
             break;
@@ -163,12 +174,10 @@ fn available_columns(bars: &[DataframeBar]) -> Vec<String> {
         "volume".into(),
     ];
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
-    for bar in bars.iter().take(64) {
-        for (k, v) in &bar.features {
-            if matches!(v, CellValue::Number(_) | CellValue::Bool(_))
-                || matches!(v, CellValue::String(s) if s.trim().parse::<f64>().is_ok())
-            {
-                seen.insert(k.clone(), ());
+    for bar in bars {
+        for key in bar.features.keys() {
+            if !seen.contains_key(key) {
+                seen.insert(key.clone(), ());
             }
         }
     }
@@ -177,7 +186,9 @@ fn available_columns(bars: &[DataframeBar]) -> Vec<String> {
 }
 
 fn match_column_name(token: &str, columns: &[String]) -> Option<String> {
-    let raw = token.trim().trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';'));
+    let raw = token
+        .trim()
+        .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';'));
     if raw.is_empty() {
         return None;
     }
@@ -185,30 +196,15 @@ fn match_column_name(token: &str, columns: &[String]) -> Option<String> {
     if lower == "price" {
         return Some("close".to_string());
     }
-    if let Some(exact) = columns.iter().find(|c| c.eq_ignore_ascii_case(raw)) {
+    if let Some(exact) = columns.iter().find(|c| c.as_str() == raw) {
         return Some(exact.clone());
     }
     let target = norm_key(raw);
-    if target.is_empty() {
-        return None;
-    }
-    if let Some(norm) = columns.iter().find(|c| norm_key(c) == target) {
-        return Some(norm.clone());
-    }
-    // Prefix match on feature columns for aliases like "funding" -> "funding_rate" or "lev" -> "leverage"
-    if target.len() >= 3 {
-        if let Some(pref) = columns
-            .iter()
-            .skip(5)
-            .find(|c| {
-                let cn = norm_key(c);
-                cn.starts_with(&target) || target.starts_with(&cn)
-            })
-        {
-            return Some(pref.clone());
-        }
-    }
-    None
+    let mut matches = columns
+        .iter()
+        .filter(|c| !target.is_empty() && norm_key(c) == target);
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.clone())
 }
 
 fn parse_derived_observable(raw: &str, columns: &[String]) -> Option<String> {
@@ -219,7 +215,11 @@ fn parse_derived_observable(raw: &str, columns: &[String]) -> Option<String> {
             return Some(default_n);
         }
         if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            return inner.trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= 500);
+            return inner
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1 && *n <= 500);
         }
         rest.trim_start_matches('_')
             .parse::<usize>()
@@ -242,7 +242,7 @@ fn parse_derived_observable(raw: &str, columns: &[String]) -> Option<String> {
     }
     if let Some(n) = parse_window("ret", 1)
         .or_else(|| parse_window("return", 1))
-        .or_else(|| parse_window("mom", 5))
+        .or_else(|| parse_window("mom", 1))
     {
         return Some(format!("__ret_{n}"));
     }
@@ -293,7 +293,10 @@ fn find_atr_after(lower: &str, phrases: &[&str]) -> Option<f64> {
                 .trim_start_matches("at")
                 .trim_start();
             if let Some((val, consumed)) = extract_number_at(trimmed) {
-                let tail = trimmed[consumed..].trim_start().trim_start_matches('x').trim_start();
+                let tail = trimmed[consumed..]
+                    .trim_start()
+                    .trim_start_matches('x')
+                    .trim_start();
                 if tail.starts_with("atr") {
                     return Some(val.abs());
                 }
@@ -345,7 +348,9 @@ fn find_bps(lower: &str, keywords: &[&str]) -> Option<f64> {
         while let Some(rel) = lower[search_from..].find(kw) {
             let pos = search_from + rel;
             let before = lower[..pos].trim_end();
-            if let Some(stripped) = before.strip_suffix("bps").or_else(|| before.strip_suffix("bp"))
+            if let Some(stripped) = before
+                .strip_suffix("bps")
+                .or_else(|| before.strip_suffix("bp"))
             {
                 if let Some(v) = extract_number_before(stripped) {
                     return Some(v);
@@ -370,7 +375,7 @@ fn find_bps(lower: &str, keywords: &[&str]) -> Option<f64> {
     None
 }
 
-fn parse_take_profit_targets(lower: &str) -> Vec<TakeProfitTarget> {
+fn parse_take_profit_targets(lower: &str) -> Result<Vec<TakeProfitTarget>> {
     let mut targets = Vec::new();
     let mut idx = 0;
     let bytes = lower.as_bytes();
@@ -383,29 +388,28 @@ fn parse_take_profit_targets(lower: &str) -> Vec<TakeProfitTarget> {
             let close_pct = before
                 .strip_suffix('%')
                 .and_then(extract_number_before)
-                .map(f64::abs)
-                .filter(|v| *v > 0.0 && *v <= 100.0);
+                .map(f64::abs);
             let profit_pct = extract_number_at(after).and_then(|(v, c)| {
                 let tail = after[c..].trim_start();
-                if tail.starts_with('%') && v > 0.0 {
+                if tail.starts_with('%') {
                     Some((v, c + 1))
                 } else {
                     None
                 }
             });
             // Avoid matching "breakeven at +3%" or "trail at 2%" within the same clause
-            let clause_before = before
-                .rsplit(&[',', ';'][..])
-                .next()
-                .unwrap_or(before);
+            let clause_before = before.rsplit(&[',', ';'][..]).next().unwrap_or(before);
             let is_non_tp = clause_before.contains("breakeven")
                 || clause_before.contains("break even")
                 || clause_before.contains("stop")
                 || clause_before.contains("leverage");
             if let (Some(cp), Some((pp, consumed)), false) = (close_pct, profit_pct, is_non_tp) {
-                let after_end = (at_pos + 4 + consumed + 48).min(lower.len());
-                let window = &lower[at_pos + 4 + consumed..after_end];
-                let clause_window = window.split(',').next().unwrap_or(window);
+                if !(0.01..=100.0).contains(&cp) || pp <= 0. {
+                    return Err(DefianceError::InvalidInput(
+                        "Invalid take-profit target.".into(),
+                    ));
+                }
+                let clause_window = after[consumed..].split([',', ';']).next().unwrap_or("");
                 let move_be = clause_window.contains("breakeven")
                     || clause_window.contains("break even")
                     || clause_window.contains("break-even");
@@ -419,7 +423,7 @@ fn parse_take_profit_targets(lower: &str) -> Vec<TakeProfitTarget> {
                     .reason(format!("TP{} hit", targets.len() + 1));
                 t.fee_tier = Some(FeeTier::Maker);
                 targets.push(t);
-                idx = at_pos + 4 + consumed;
+                idx = lower.len() - after.len() + consumed;
                 continue;
             }
             idx = at_pos + 4;
@@ -427,7 +431,7 @@ fn parse_take_profit_targets(lower: &str) -> Vec<TakeProfitTarget> {
             break;
         }
     }
-    targets
+    Ok(targets)
 }
 
 fn parse_condition_fragment(fragment: &str, columns: &[String]) -> Option<PromptCondition> {
@@ -469,12 +473,10 @@ fn parse_condition_fragment(fragment: &str, columns: &[String]) -> Option<Prompt
             let rhs_raw = cleaned[pos + sym.len()..].trim();
             // Pick the last meaningful token/phrase on LHS
             let lhs_tokens: Vec<&str> = lhs_raw.split_whitespace().collect();
-            let lhs_obs = (1..=lhs_tokens.len().min(3))
-                .rev()
-                .find_map(|k| {
-                    let slice = lhs_tokens[lhs_tokens.len() - k..].join(" ");
-                    parse_derived_observable(&slice, columns)
-                });
+            let lhs_obs = (1..=lhs_tokens.len().min(3)).rev().find_map(|k| {
+                let slice = lhs_tokens[lhs_tokens.len() - k..].join(" ");
+                parse_derived_observable(&slice, columns)
+            });
             let Some(obs) = lhs_obs else {
                 continue;
             };
@@ -538,26 +540,64 @@ fn parse_condition_fragment(fragment: &str, columns: &[String]) -> Option<Prompt
     None
 }
 
-fn split_clauses_on_combinator(text: &str) -> (bool, Vec<String>) {
+fn split_clauses_on_combinator(text: &str) -> Result<(bool, Vec<String>)> {
     let lower = text.to_ascii_lowercase();
-    if lower.contains(" or ") && !lower.contains(" and ") {
-        let parts = text
-            .split(" or ")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        (false, parts)
-    } else {
-        let parts = text
-            .split(" and ")
-            .flat_map(|p| p.split(" & "))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        (true, parts)
+    let is_or = lower.contains(" or ");
+    if is_or && (lower.contains(" and ") || lower.contains('&')) {
+        return Err(DefianceError::InvalidInput(
+            "Use either AND or OR in one rule.".into(),
+        ));
     }
+    let parts = lower
+        .split(if is_or { " or " } else { " and " })
+        .flat_map(|part| part.split('&'))
+        .map(str::trim)
+        .map(str::to_owned)
+        .collect();
+    Ok((!is_or, parts))
+}
+
+fn funding_settings(text: &str) -> Result<(Option<f64>, Option<f64>)> {
+    let mut hours = None;
+    let mut rate_text = text.to_string();
+    if let Some((before, after)) = text.split_once("funding") {
+        let prefix = before.trim_end();
+        if prefix.ends_with("hourly") {
+            hours = Some(1.);
+        }
+        for suffix in ["hours", "hour", "hrs", "hr", "h"] {
+            if let Some(trimmed) = prefix.strip_suffix(suffix) {
+                let n = trimmed.trim_end_matches('-').trim_end();
+                if let Some(v) = extract_number_before(n) {
+                    hours = Some(v);
+                    let prev = n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+                    rate_text = format!("{prev}funding{after}");
+                    break;
+                }
+            }
+        }
+        if let Some((_, cadence)) = after
+            .split([',', ';'])
+            .next()
+            .unwrap_or("")
+            .split_once("every ")
+        {
+            if let Some((n, used)) = extract_number_at(cadence) {
+                if cadence[used..].trim_start().starts_with('h') {
+                    if hours.is_some_and(|v| v != n) {
+                        return Err(DefianceError::InvalidInput(
+                            "Conflicting funding intervals.".into(),
+                        ));
+                    }
+                    hours = Some(n);
+                }
+            }
+        }
+    }
+    Ok((
+        find_bps(&rate_text, &["hourly funding", "funding rate", "funding"]),
+        hours,
+    ))
 }
 
 fn infer_side(text: &str) -> TradeSide {
@@ -585,7 +625,12 @@ fn infer_side(text: &str) -> TradeSide {
 
 /// Compile a natural-language trading prompt against a dataframe's actual schema and bar interval.
 pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPromptPlan> {
-    let trimmed = prompt.trim();
+    let normalized = prompt
+        .trim()
+        .replace('×', "x")
+        .replace('≥', ">=")
+        .replace('≤', "<=");
+    let trimmed = normalized.as_str();
     if trimmed.is_empty() {
         return Err(DefianceError::InvalidInput(
             "prompt must not be empty.".to_string(),
@@ -600,22 +645,21 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
     let mut leverage_column = None;
     if let Some(pos) = lower.find("leverage from ") {
         let tok = trimmed[pos + 14..].split_whitespace().next().unwrap_or("");
-        leverage_column = match_column_name(tok, &columns);
+        leverage_column = Some(match_column_name(tok, &columns).ok_or_else(|| {
+            DefianceError::InvalidInput(format!("Unknown leverage column {tok}"))
+        })?);
     }
     if leverage_column.is_none() {
         // Look for `<num>x` not followed by `atr`
         let bytes = lower.as_bytes();
         for i in 0..bytes.len() {
             if bytes[i] == b'x' {
-                let next_ok = i + 1 >= bytes.len()
-                    || !bytes[i + 1].is_ascii_alphanumeric();
+                let next_ok = i + 1 >= bytes.len() || !bytes[i + 1].is_ascii_alphanumeric();
                 let tail = lower[i + 1..].trim_start();
                 if next_ok && !tail.starts_with("atr") {
                     if let Some(v) = extract_number_before(&lower[..i]) {
-                        if (0.1..=200.0).contains(&v) {
-                            leverage = Some(v);
-                            break;
-                        }
+                        leverage = Some(v);
+                        break;
                     }
                 }
             }
@@ -629,25 +673,33 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
                     .trim_start_matches(':')
                     .trim_start();
                 if let Some((v, _)) = extract_number_at(after) {
-                    if (0.1..=200.0).contains(&v) {
-                        leverage = Some(v);
-                    }
+                    leverage = Some(v);
                 }
             }
         }
     }
 
+    if leverage.is_some_and(|v| !(0.1..=200.0).contains(&v)) {
+        return Err(DefianceError::InvalidInput(
+            "Leverage must be between 0.1 and 200.".into(),
+        ));
+    }
     // Extract sizing
     let size_pct = find_percent_after(&lower, &["size ", "margin ", "position size "])
         .or_else(|| find_percent_before_keyword(&lower, "size"))
-        .or_else(|| find_percent_before_keyword(&lower, "margin"))
-        .filter(|v| *v >= 0.01 && *v <= 100.0);
+        .or_else(|| find_percent_before_keyword(&lower, "margin"));
+    if size_pct.is_some_and(|v| !(0.01..=100.).contains(&v)) {
+        return Err(DefianceError::InvalidInput(
+            "Invalid margin percentage.".into(),
+        ));
+    }
     let mut size_usd = None;
     if let Some(pos) = lower.find('$') {
         if let Some((v, _)) = extract_number_at(&lower[pos + 1..]) {
-            if v > 0.0 {
-                size_usd = Some(v);
+            if v <= 0. {
+                return Err(DefianceError::InvalidInput("Invalid margin amount.".into()));
             }
+            size_usd = Some(v);
         }
     }
 
@@ -662,25 +714,35 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
     let slippage_bps = find_bps(&lower, &["slippage", "slip"]);
 
     // Funding
-    let funding_rate_bps = find_bps(&lower, &["8h funding", "1h funding", "hourly funding", "funding rate", "funding"]);
+    let (funding_rate_bps, funding_interval_hours) = funding_settings(&lower)?;
     let mut funding_rate_column = None;
-    if let Some(pos) = lower.find("funding from ") {
-        let tok = trimmed[pos + 13..].split_whitespace().next().unwrap_or("");
-        funding_rate_column = match_column_name(tok, &columns);
+    if let Some((pos, kw)) = ["funding from ", "funding rate from "]
+        .into_iter()
+        .find_map(|kw| lower.find(kw).map(|pos| (pos, kw)))
+    {
+        let tok = trimmed[pos + kw.len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        funding_rate_column =
+            Some(match_column_name(tok, &columns).ok_or_else(|| {
+                DefianceError::InvalidInput(format!("Unknown funding column {tok}"))
+            })?);
     } else if funding_rate_bps.is_none()
-        && (lower.contains("with funding") || lower.contains("include funding"))
+        && (lower.contains("with funding")
+            || lower.contains("include funding")
+            || funding_interval_hours.is_some())
     {
-        funding_rate_column = match_column_name("funding_rate", &columns)
-            .or_else(|| match_column_name("funding", &columns));
+        funding_rate_column = Some(
+            match_column_name("funding_rate", &columns)
+                .or_else(|| match_column_name("funding", &columns))
+                .ok_or_else(|| {
+                    DefianceError::InvalidInput(
+                        "Specify a funding rate in bps or an available funding column.".into(),
+                    )
+                })?,
+        );
     }
-    let funding_interval_hours = if lower.contains("hourly funding") || lower.contains("1h funding")
-    {
-        Some(1.0)
-    } else if lower.contains("8h funding") || lower.contains("8-hour funding") {
-        Some(8.0)
-    } else {
-        None
-    };
 
     // Stops & targets
     let trailing_stop_pct = find_percent_after(
@@ -698,7 +760,10 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
     let trailing_stop_atr = find_atr_after(&lower, &["trailing stop", "trail by", "trail"])
         .or_else(|| find_atr_before_keyword(&lower, "trailing stop"))
         .or_else(|| find_atr_before_keyword(&lower, "trailing"));
-    let breakeven_trigger_pct = find_percent_after(&lower, &["breakeven at", "break even at", "move stop to breakeven at"]);
+    let breakeven_trigger_pct = find_percent_after(
+        &lower,
+        &["breakeven at", "break even at", "move stop to breakeven at"],
+    );
     let stop_loss_pct = find_percent_after(&lower, &["stop loss", "stop-loss", "sl"])
         .or_else(|| find_percent_before_keyword(&lower, "stop loss"))
         .or_else(|| find_percent_before_keyword(&lower, "sl"));
@@ -710,7 +775,7 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
         .or_else(|| find_percent_before_keyword(&lower, "tp"));
     let take_profit_atr = find_atr_after(&lower, &["take profit", "take-profit", "tp"])
         .or_else(|| find_atr_before_keyword(&lower, "take profit"));
-    let take_profit_targets = parse_take_profit_targets(&lower);
+    let take_profit_targets = parse_take_profit_targets(&lower)?;
 
     // Hold duration ("hold 5 bars", "hold for 3 days", "hold 24 hours")
     let mut hold_bars = None;
@@ -719,13 +784,29 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
             let after = &lower[pos + kw.len()..];
             if let Some((num, consumed)) = extract_number_at(after) {
                 let unit = after[consumed..].trim_start();
+                if num <= 0.0 {
+                    return Err(DefianceError::InvalidInput(
+                        "Hold duration must be positive.".into(),
+                    ));
+                }
                 let bars_count = if unit.starts_with("day") || unit.starts_with('d') {
                     ((num * 86_400_000.0) / bar_ms as f64).round().max(1.0) as usize
-                } else if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h')
+                } else if unit.starts_with("hour")
+                    || unit.starts_with("hr")
+                    || unit.starts_with('h')
                 {
                     ((num * 3_600_000.0) / bar_ms as f64).round().max(1.0) as usize
                 } else if unit.starts_with("week") || unit.starts_with('w') {
-                    ((num * 7.0 * 86_400_000.0) / bar_ms as f64).round().max(1.0) as usize
+                    ((num * 7.0 * 86_400_000.0) / bar_ms as f64)
+                        .round()
+                        .max(1.0) as usize
+                } else if unit.starts_with('m') || unit.starts_with('s') {
+                    let millis = if unit.starts_with('m') {
+                        60_000.0
+                    } else {
+                        1000.0
+                    };
+                    (num * millis / bar_ms as f64).round().max(1.) as usize
                 } else {
                     num.round().max(1.0) as usize
                 };
@@ -747,21 +828,32 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
     // Split exit clauses ("close when ...", "exit when ...") from entry portion
     let mut entry_segment = trimmed.to_string();
     let mut exit_conditions = Vec::new();
-    for exit_kw in ["close when ", "exit when ", "flatten when ", "close if ", "exit if "] {
+    let mut exit_match_all = true;
+    for exit_kw in [
+        "close when ",
+        "exit when ",
+        "flatten when ",
+        "close if ",
+        "exit if ",
+        "stop if ",
+        "stop when ",
+    ] {
         if let Some(pos) = entry_segment.to_ascii_lowercase().find(exit_kw) {
             let after = entry_segment[pos + exit_kw.len()..].to_string();
-            let exit_clause = after.split(',').next().unwrap_or(&after);
-            let (_, parts) = split_clauses_on_combinator(exit_clause);
+            let exit_clause = after.split([',', ';']).next().unwrap_or(&after);
+            let (all, parts) = split_clauses_on_combinator(exit_clause)?;
+            exit_match_all = all;
             for part in parts {
-                if let Some(cond) = parse_condition_fragment(&part, &columns) {
-                    exit_conditions.push(cond);
-                }
+                let cond = parse_condition_fragment(&part, &columns).ok_or_else(|| {
+                    DefianceError::InvalidInput(format!("Unsupported exit condition {part}"))
+                })?;
+                exit_conditions.push(cond);
             }
             entry_segment = format!(
                 "{} {}",
                 entry_segment[..pos].trim(),
                 after
-                    .split_once(',')
+                    .split_once([',', ';'])
                     .map(|(_, rest)| rest)
                     .unwrap_or("")
             );
@@ -802,11 +894,41 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
         } else {
             s
         };
-        let (match_all, parts) = split_clauses_on_combinator(cond_body);
+        let (match_all, parts) = split_clauses_on_combinator(cond_body)?;
         let mut conds = Vec::new();
         for part in parts {
             if let Some(c) = parse_condition_fragment(&part, &columns) {
                 conds.push(c);
+            } else if part.contains(['>', '<', '='])
+                || part.split_whitespace().any(|w| {
+                    matches!(
+                        w,
+                        "above"
+                            | "below"
+                            | "cross"
+                            | "crosses"
+                            | "greater"
+                            | "less"
+                            | "over"
+                            | "under"
+                    )
+                })
+                || (cond_body != s
+                    && ![
+                        "hold",
+                        "trail",
+                        "size",
+                        "scale out",
+                        "stop loss",
+                        "take profit",
+                        "move stop",
+                    ]
+                    .iter()
+                    .any(|k| part.starts_with(k)))
+            {
+                return Err(DefianceError::InvalidInput(format!(
+                    "Unsupported entry condition {part}"
+                )));
             }
         }
         if !conds.is_empty() {
@@ -830,6 +952,11 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
         }
     }
 
+    if signal_column.is_some() && !exit_conditions.is_empty() {
+        return Err(DefianceError::InvalidInput(
+            "Use an entry rule with explicit exit conditions.".into(),
+        ));
+    }
     if entry_rules.is_empty() && signal_column.is_none() {
         let feat_list = columns[5..].join(", ");
         return Err(DefianceError::InvalidInput(format!(
@@ -844,9 +971,7 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
         .iter()
         .flat_map(|r| r.conditions.iter())
         .chain(exit_conditions.iter())
-        .flat_map(|c| {
-            std::iter::once(c.observable.as_str()).chain(c.rhs_observable.as_deref())
-        })
+        .flat_map(|c| std::iter::once(c.observable.as_str()).chain(c.rhs_observable.as_deref()))
     {
         if obs.starts_with("__") && !derived.iter().any(|d| d == obs) {
             derived.push(obs.to_string());
@@ -878,7 +1003,10 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
         summary_parts.push(format!("at {lev:.1}x leverage"));
     }
     if !take_profit_targets.is_empty() {
-        summary_parts.push(format!("with {} partial TP targets", take_profit_targets.len()));
+        summary_parts.push(format!(
+            "with {} partial TP targets",
+            take_profit_targets.len()
+        ));
     }
     if let Some(ts) = trailing_stop_pct {
         summary_parts.push(format!("and {ts:.1}% trailing stop"));
@@ -888,10 +1016,11 @@ pub fn compile_prompt(bars: &[DataframeBar], prompt: &str) -> Result<CompiledPro
     let summary = summary_parts.join(", ");
 
     Ok(CompiledPromptPlan {
-        prompt: trimmed.to_string(),
+        prompt: prompt.trim().to_string(),
         summary,
         entry_rules,
         exit_conditions,
+        exit_match_all,
         signal_column,
         leverage,
         leverage_column,
@@ -1048,11 +1177,7 @@ pub(crate) fn compute_derived_series(
             for i in (w - 1)..n {
                 let slice = &bars[i + 1 - w..=i];
                 let mean = slice.iter().map(|b| b.close).sum::<f64>() / w as f64;
-                let var = slice
-                    .iter()
-                    .map(|b| (b.close - mean).powi(2))
-                    .sum::<f64>()
-                    / w as f64;
+                let var = slice.iter().map(|b| (b.close - mean).powi(2)).sum::<f64>() / w as f64;
                 let sd = var.sqrt();
                 if sd > 1e-12 {
                     series[i] = Some((bars[i].close - mean) / sd);
@@ -1065,11 +1190,7 @@ pub(crate) fn compute_derived_series(
             for i in (w - 1)..n {
                 let slice = &bars[i + 1 - w..=i];
                 let mean = slice.iter().map(|b| b.volume).sum::<f64>() / w as f64;
-                let var = slice
-                    .iter()
-                    .map(|b| (b.volume - mean).powi(2))
-                    .sum::<f64>()
-                    / w as f64;
+                let var = slice.iter().map(|b| (b.volume - mean).powi(2)).sum::<f64>() / w as f64;
                 let sd = var.sqrt();
                 if sd > 1e-12 {
                     series[i] = Some((bars[i].volume - mean) / sd);
@@ -1090,7 +1211,7 @@ fn eval_observable(
     if let Some(series) = derived.get(obs) {
         return series.get(idx).copied().flatten();
     }
-    bar.feature_f64(obs).or_else(|| match obs {
+    bar.feature_f64(obs).or(match obs {
         "open" => Some(bar.open),
         "high" => Some(bar.high),
         "low" => Some(bar.low),
@@ -1147,20 +1268,20 @@ pub(crate) fn apply_compiled_prompt(
     bars: &[DataframeBar],
     plan: &CompiledPromptPlan,
 ) {
-    if options.leverage == 1.0 {
+    if !options.explicit.leverage && options.leverage == 1.0 {
         if let Some(lev) = plan.leverage {
             options.leverage = lev;
         }
     }
-    if options.leverage_column.is_none() {
+    if !options.explicit.leverage && options.leverage_column.is_none() {
         options.leverage_column = plan.leverage_column.clone();
     }
-    if options.size_pct == 100.0 {
+    if !options.explicit.size_pct && options.size_pct == 100.0 {
         if let Some(sp) = plan.size_pct {
             options.size_pct = sp;
         }
     }
-    if options.size_usd.is_none() {
+    if !options.explicit.size_pct && options.size_usd.is_none() {
         options.size_usd = plan.size_usd;
     }
     if options.maker_fee_bps.is_none() {
@@ -1169,28 +1290,25 @@ pub(crate) fn apply_compiled_prompt(
     if options.taker_fee_bps.is_none() {
         options.taker_fee_bps = plan.taker_fee_bps;
     }
-    if options.fee_bps == 5.0 {
+    if !options.explicit.fee_bps && options.fee_bps == 5.0 {
         if let Some(fb) = plan.fee_bps {
             options.fee_bps = fb;
         }
     }
-    if options.slippage_bps == 0.0 {
+    if !options.explicit.slippage_bps && options.slippage_bps == 0.0 {
         if let Some(sb) = plan.slippage_bps {
             options.slippage_bps = sb;
         }
     }
-    if options.funding_rate_bps == 0.0 {
+    if !options.explicit.funding_rate_bps && options.funding_rate_bps == 0.0 {
         if let Some(fr) = plan.funding_rate_bps {
             options.funding_rate_bps = fr;
         }
     }
-    if options.funding_rate_column.is_none() {
+    if !options.explicit.funding_rate_bps && options.funding_rate_column.is_none() {
         options.funding_rate_column = plan.funding_rate_column.clone();
-        if options.funding_rate_column.is_some() {
-            options.funding_rate_unit = FundingRateUnit::Decimal;
-        }
     }
-    if options.funding_interval_hours == 8.0 {
+    if !options.explicit.funding_interval_hours && options.funding_interval_hours == 8.0 {
         if let Some(h) = plan.funding_interval_hours {
             options.funding_interval_hours = h;
         }
@@ -1224,17 +1342,26 @@ pub(crate) fn apply_compiled_prompt(
     }
     if options.signal_column.is_none() && plan.entry_rules.is_empty() {
         options.signal_column = plan.signal_column.clone();
+        if plan.entry_order_type == Some(OrderType::Limit) && !options.explicit.entry_fee_tier {
+            options.entry_fee_tier = FeeTier::Maker;
+        }
     }
 
     if options.strategy.is_none() && !plan.entry_rules.is_empty() {
         let derived = compute_derived_series(bars, &plan.derived_columns);
         let rules = plan.entry_rules.clone();
         let exits = plan.exit_conditions.clone();
+        let exit_match_all = plan.exit_match_all;
         let entry_order_type = plan.entry_order_type;
         let summary = plan.summary.clone();
         options.strategy = Some(Box::new(move |bar, ctx| {
             if ctx.position.is_some() && !exits.is_empty() {
-                if exits.iter().all(|c| eval_prompt_condition(c, bar, ctx, &derived)) {
+                let hit = |c: &PromptCondition| eval_prompt_condition(c, bar, ctx, &derived);
+                if if exit_match_all {
+                    exits.iter().all(hit)
+                } else {
+                    exits.iter().any(hit)
+                } {
                     return Some(SignalOrder::close().reason("Prompt exit condition"));
                 }
             }

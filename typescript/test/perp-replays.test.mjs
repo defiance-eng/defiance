@@ -113,3 +113,28 @@ test("parsed bars are valid backtest input and preserve sub-minute timestamps an
   assert.deepEqual(backtestDataframe(bars, opts).trades, backtestDataframe(source, opts).trades);
   near(backtestDataframe(bars, opts).stats.returnPct, 20, "leveraged gain");
 });
+
+const prompts = JSON.parse(readFileSync(new URL("../../fixtures/perp-prompts.json", import.meta.url)));
+test("shared prompts preserve sizing, signal clocks and actual costs", () => {
+  for (const { prompt, stats } of prompts.valid) {
+    const res = backtestDataframe(prompts.rows, { pair: "TEST", prompt });
+    for (const [key, value] of Object.entries(stats)) near(res.stats[key], value, prompt + " " + key);
+  }
+  for (const prompt of prompts.invalid) assert.throws(() => backtestDataframe(prompts.rows, { pair: "TEST", prompt }), prompt);
+});
+
+test("explicit defaults override prompt leverage, costs, funding and size", () => {
+  const res = backtestDataframe(prompts.rows, {
+    pair: "TEST", prompt: "Long when score > 1, leverage from lev, 1 bps 4h funding, 5 bps fees, size $500",
+    leverage: 1, feeBps: 0, fundingIntervalHours: 8, sizePct: 100,
+  });
+  near(res.stats.pnlUsd, 500, "net");
+});
+
+test("invalid callback actions never become implicit holds or full exits", () => {
+  for (const order of ["lonng", {side:"reduce"}, {side:"reduc", pct:30}]) {
+    assert.throws(() => backtestDataframe(prompts.rows, {pair:"TEST", strategy: (_, ctx) => ctx.index ? order : "long"}));
+  }
+  const res = backtestDataframe(rows([{sig:true}, {sig:false}, {open:101, close:101}]), {pair:"TEST", signalColumn:"sig", feeBps:0});
+  near(res.stats.returnPct, 1, "boolean signal");
+});

@@ -4,14 +4,16 @@ The Rust framework for agentic finance. Pull live market and alternative data, p
 
 | Runtime | Requirements | Guide |
 | --- | --- | --- |
-| **Rust (default)** | Rust 1.80+ | [rust/README.md](rust/README.md) |
+| **Rust (default)** | Rust 1.89+ | [rust/README.md](rust/README.md) |
 | TypeScript | Node.js 20+ | [typescript/README.md](typescript/README.md) |
 | Python | Python 3.11+ | [python/README.md](python/README.md) |
 | Docs | Quickstart and framework reference | [docs.defiance.so/sdk/quickstart](https://docs.defiance.so/sdk/quickstart/) |
 
+Start with the [runnable Rust example](rust/README.md#run-a-first-replay). Use the SDK directly to keep data on your machine. Hosted MCP receives the dataframe you send.
+
 ## Prove an idea offline (custom data + prompt or callback)
 
-Pass any OHLCV CSV, rows, or dataframe along with a plain-English `prompt`, a causal callback, a `signal_column`, or a `rule`. Run offline with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and Quiet Ledger SVG or HTML charts. Rust, TypeScript, Python, and MCP all verify against the same deterministic replay fixtures in `fixtures/perp-replays.json`.
+Pass any OHLCV CSV, rows, or dataframe along with a plain-English `prompt`, a causal callback, a `signal_column`, or a `rule`. Run offline with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and Quiet Ledger SVG or HTML charts. Rust, TypeScript, Python, and MCP all verify against the same deterministic replay fixtures in `fixtures/perp-replays.json` and prompt cases in `fixtures/perp-prompts.json`.
 
 ```rust
 use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};

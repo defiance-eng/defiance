@@ -15,7 +15,7 @@ npm pack
 Install that archive in your application.
 
 ```sh
-npm install /path/to/defiance-sdk-0.1.1.tgz
+npm install /path/to/defiance-sdk-0.1.2.tgz
 ```
 
 ## Read markets

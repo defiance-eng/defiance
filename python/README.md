@@ -16,9 +16,9 @@ uv build
 Install the built wheel in your application (add `[signing]` for local EIP-191 / EIP-712 signing via `eth-account`):
 
 ```sh
-pip install /path/to/defiance_sdk-0.1.1-py3-none-any.whl
+pip install /path/to/defiance_sdk-0.1.2-py3-none-any.whl
 # With local wallet & EIP-712 signing helpers:
-pip install "/path/to/defiance_sdk-0.1.1-py3-none-any.whl[signing]"
+pip install "/path/to/defiance_sdk-0.1.2-py3-none-any.whl[signing]"
 ```
 
 ## Read markets

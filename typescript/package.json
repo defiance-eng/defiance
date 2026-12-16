@@ -1,6 +1,6 @@
 {
   "name": "defiance-sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "TypeScript SDK for custom dataframe backtesting, Quiet Ledger trading charts, Defiance AI Studio, and the Defiance Venue.",
   "keywords": [
     "defiance",

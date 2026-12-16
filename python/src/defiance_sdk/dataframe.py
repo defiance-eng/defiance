@@ -252,6 +252,10 @@ class DataframeBacktestResult:
     walk_forward_folds: list[WalkForwardFold]
     flow: dict[str, str]
     compiled_prompt: CompiledPromptPlan | None = None
+    leverage_column: str | None = None
+    funding_rate_column: str | None = None
+    funding_rate_unit: FundingRateUnit | None = None
+    funding_price_column: str | None = None
 
     def to_svg(
         self,
@@ -532,6 +536,8 @@ def _validate_order(order: Mapping[str, Any]) -> None:
     _number("leverage", opt("leverage"), 0.1, 200)
     _number("pct", opt("pct"), 0.01, 100)
     _number("pct_of_initial", opt("pct_of_initial"), 0.01, 100)
+    if opt("side") == "reduce" and opt("pct") is None and opt("pct_of_initial") is None:
+        raise ValueError("A reduction requires pct or pct_of_initial.")
     if opt("pct") is not None and opt("pct_of_initial") is not None:
         raise ValueError("Choose pct or pct_of_initial.")
     _check_tier(opt("fee_tier"))
@@ -582,7 +588,9 @@ def _normalize_signal(action: Any) -> dict[str, Any] | None:
             return {"side": "short"}
         if s in ("close", "flat"):
             return {"side": "close"}
-        return None
+        if s == "hold":
+            return None
+        raise ValueError(f"Unknown strategy action: {action}")
     if isinstance(action, Mapping):
         side = str(action.get("side", "")).strip().lower()
         if side in ("buy", "long"):
@@ -595,7 +603,9 @@ def _normalize_signal(action: Any) -> dict[str, Any] | None:
             return {**action, "side": "reduce"}
         if side in ("update", "modify"):
             return {**action, "side": "update"}
-    return None
+        if side == "hold":
+            return None
+    raise ValueError("Unknown strategy action.")
 
 
 def _sharpe_sortino(eq: Sequence[tuple[str, float]], bars_per_year: float) -> tuple[float | None, float | None]:
@@ -632,22 +642,22 @@ def backtest_dataframe(
     name: str | None = None,
     description: str | None = None,
     initial_cash: float = 10_000.0,
-    size_pct: float = 100.0,
+    size_pct: float | None = None,
     size_usd: float | None = None,
-    leverage: float = 1.0,
+    leverage: float | None = None,
     leverage_column: str | None = None,
-    fee_bps: float = 5.0,
+    fee_bps: float | None = None,
     maker_fee_bps: float | None = None,
     taker_fee_bps: float | None = None,
-    entry_fee_tier: FeeTier = "taker",
+    entry_fee_tier: FeeTier | None = None,
     exit_fee_tier: FeeTier = "taker",
     tp_fee_tier: FeeTier | None = None,
-    slippage_bps: float = 0.0,
-    funding_rate_bps: float = 0.0,
+    slippage_bps: float | None = None,
+    funding_rate_bps: float | None = None,
     funding_rate_column: str | None = None,
     funding_price_column: str | None = None,
     funding_rate_unit: FundingRateUnit = "decimal",
-    funding_interval_hours: float = 8.0,
+    funding_interval_hours: float | None = None,
     take_profit_pct: float | None = None,
     stop_loss_pct: float | None = None,
     take_profit_atr: float | None = None,
@@ -676,27 +686,27 @@ def backtest_dataframe(
     compiled_prompt: CompiledPromptPlan | None = None
     if prompt is not None:
         compiled_prompt = compile_dataframe_prompt(bars, prompt)
-        if leverage == 1.0 and compiled_prompt.leverage is not None:
+        if leverage is None:
             leverage = compiled_prompt.leverage
-        if leverage_column is None:
+        if leverage_column is None and leverage is None:
             leverage_column = compiled_prompt.leverage_column
-        if size_pct == 100.0 and compiled_prompt.size_pct is not None:
+        if size_pct is None:
             size_pct = compiled_prompt.size_pct
-        if size_usd is None:
+        if size_usd is None and size_pct is None:
             size_usd = compiled_prompt.size_usd
         if maker_fee_bps is None:
             maker_fee_bps = compiled_prompt.maker_fee_bps
         if taker_fee_bps is None:
             taker_fee_bps = compiled_prompt.taker_fee_bps
-        if fee_bps == 5.0 and compiled_prompt.fee_bps is not None:
+        if fee_bps is None:
             fee_bps = compiled_prompt.fee_bps
-        if slippage_bps == 0.0 and compiled_prompt.slippage_bps is not None:
+        if slippage_bps is None:
             slippage_bps = compiled_prompt.slippage_bps
-        if funding_rate_bps == 0.0 and compiled_prompt.funding_rate_bps is not None:
+        if funding_rate_bps is None:
             funding_rate_bps = compiled_prompt.funding_rate_bps
-        if funding_rate_column is None:
+        if funding_rate_column is None and funding_rate_bps is None:
             funding_rate_column = compiled_prompt.funding_rate_column
-        if funding_interval_hours == 8.0 and compiled_prompt.funding_interval_hours is not None:
+        if funding_interval_hours is None:
             funding_interval_hours = compiled_prompt.funding_interval_hours
         if stop_loss_pct is None:
             stop_loss_pct = compiled_prompt.stop_loss_pct
@@ -718,8 +728,17 @@ def backtest_dataframe(
             hold_bars = compiled_prompt.hold_bars
         if not compiled_prompt.entry_rules and compiled_prompt.signal_column is not None:
             signal_column = compiled_prompt.signal_column
+            if entry_fee_tier is None and compiled_prompt.entry_order_type == 'limit':
+                entry_fee_tier = 'maker'
         else:
             strategy = build_prompt_strategy(bars, compiled_prompt)
+    leverage = 1.0 if leverage is None else leverage
+    size_pct = 100.0 if size_pct is None else size_pct
+    fee_bps = 5.0 if fee_bps is None else fee_bps
+    slippage_bps = 0.0 if slippage_bps is None else slippage_bps
+    funding_rate_bps = 0.0 if funding_rate_bps is None else funding_rate_bps
+    funding_interval_hours = 8.0 if funding_interval_hours is None else funding_interval_hours
+    entry_fee_tier = "taker" if entry_fee_tier is None else entry_fee_tier
     _validate_order(locals())
     _number("initial_cash", initial_cash)
     for bps in (fee_bps, maker_fee_bps, taker_fee_bps):
@@ -780,17 +799,17 @@ def backtest_dataframe(
 
         def _col_fn(bar: DataframeBar, _ctx: StrategyContext) -> Any:
             raw = bar.features.get(col)
-            numeric = _to_float(raw)
+            numeric = int(raw) if isinstance(raw, bool) else _to_float(raw)
             if numeric is not None:
                 side = "long" if numeric > 0 else "short" if numeric < 0 else "close"
                 return {"side": side, "reason": f"{col} = {raw}"}
             if isinstance(raw, str):
                 s = raw.strip().lower()
-                if s in ("buy", "long"):
+                if s in ("buy", "long", "true"):
                     return {"side": "long", "reason": f"{col} = {raw}"}
                 if s in ("sell", "short"):
                     return {"side": "short", "reason": f"{col} = {raw}"}
-                if s in ("close", "flat", "exit"):
+                if s in ("close", "flat", "exit", "false"):
                     return {"side": "close", "reason": f"{col} = {raw}"}
                 if s and s != "hold":
                     raise ValueError(f"Unknown signal in {col} at {bar.iso}")
@@ -1492,7 +1511,11 @@ def backtest_dataframe(
         taker_fee_bps=eff_taker_bps,
         slippage_bps=slippage_bps,
         leverage=default_leverage,
+        leverage_column=leverage_column,
         funding_rate_bps=const_funding_bps,
+        funding_rate_column=funding_rate_column,
+        funding_rate_unit=funding_rate_unit if funding_rate_column else None,
+        funding_price_column=funding_price_column,
         funding_interval_hours=funding_interval_hours,
         fill_on=fill_on,
         stats=stats,

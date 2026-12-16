@@ -28,6 +28,7 @@ export interface CompiledPromptPlan {
   summary: string;
   entryRules: PromptEntryRule[];
   exitConditions: PromptCondition[];
+  exitMatchAll?: boolean;
   signalColumn?: string;
   leverage?: number;
   leverageColumn?: string;
@@ -79,13 +80,7 @@ function medianBarMs(bars: ReadonlyArray<DataframeBar>): number {
 function availableColumns(bars: ReadonlyArray<DataframeBar>): string[] {
   const cols = ["open", "high", "low", "close", "volume"];
   const seen = new Set<string>();
-  for (const bar of bars.slice(0, 64)) {
-    for (const [k, v] of Object.entries(bar.features)) {
-      if (typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && Number.isFinite(Number(v.trim())) && v.trim() !== "")) {
-        seen.add(k);
-      }
-    }
-  }
+  for (const bar of bars) for (const key of Object.keys(bar.features)) seen.add(key);
   return [...cols, ...Array.from(seen).sort()];
 }
 
@@ -93,23 +88,14 @@ function matchColumn(raw: string, columns: string[]): string | undefined {
   const cleaned = raw.trim().replace(/^[(),.;]+|[(),.;]+$/g, "");
   if (!cleaned) return undefined;
   if (cleaned.toLowerCase() === "price") return "close";
-  const exact = columns.find(c => c.toLowerCase() === cleaned.toLowerCase());
-  if (exact) return exact;
+  if (columns.includes(cleaned)) return cleaned;
   const target = normKey(cleaned);
-  if (!target) return undefined;
-  const norm = columns.find(c => normKey(c) === target);
-  if (norm) return norm;
-  if (target.length >= 3) {
-    return columns.slice(5).find(c => {
-      const cn = normKey(c);
-      return cn.startsWith(target) || target.startsWith(cn);
-    });
-  }
-  return undefined;
+  const matches = target ? columns.filter(c => normKey(c) === target) : [];
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function parseDerivedObservable(raw: string, columns: string[]): string | undefined {
-  const cleaned = raw.trim().replace(/^[(),.;]+|[(),.;]+$/g, "");
+  const cleaned = raw.trim().replace(/^[,.;]+|[,.;]+$/g, "");
   const exact = columns.find(c => c.toLowerCase() === cleaned.toLowerCase());
   if (exact) return exact;
   const lower = cleaned.toLowerCase();
@@ -195,7 +181,7 @@ function parseTakeProfitTargets(lower: string): TakeProfitTarget[] {
   while ((m = re.exec(lower)) !== null) {
     const closePct = Number(m[1]);
     const profitPct = Number(m[2]);
-    if (!(closePct > 0 && closePct <= 100 && profitPct > 0)) continue;
+    if (!(closePct > 0 && closePct <= 100 && profitPct > 0)) throw new RangeError("Invalid take-profit target.");
     const before = lower.slice(0, m.index);
     const clauseBefore = before.split(/[,;]/).pop() ?? before;
     if (/breakeven|break even|stop|leverage/.test(clauseBefore)) continue;
@@ -298,7 +284,7 @@ function formatObservable(obs: string): string {
 }
 
 export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt: string): CompiledPromptPlan {
-  const trimmed = prompt.trim();
+  const trimmed = prompt.trim().replace(/×/g, "x").replace(/≥/g, ">=").replace(/≤/g, "<=");
   if (!trimmed) throw new RangeError("prompt must not be empty.");
   const columns = availableColumns(bars);
   const lower = trimmed.toLowerCase();
@@ -307,18 +293,15 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
   let leverage: number | undefined;
   let leverageColumn: string | undefined;
   const levColMatch = /leverage\s+from\s+([a-z0-9_.-]+)/i.exec(trimmed);
-  if (levColMatch) leverageColumn = matchColumn(levColMatch[1], columns);
-  if (!leverageColumn) {
-    const levX = /(\d+(?:\.\d+)?)x(?![a-z0-9]|\s*atr)/i.exec(lower);
-    if (levX) {
-      const v = Number(levX[1]);
-      if (v >= 0.1 && v <= 200) leverage = v;
-    } else {
-      const levWord = /leverage\s*(?:of|at|:)?\s*(\d+(?:\.\d+)?)/i.exec(lower);
-      if (levWord) {
-        const v = Number(levWord[1]);
-        if (v >= 0.1 && v <= 200) leverage = v;
-      }
+  if (levColMatch) {
+    leverageColumn = matchColumn(levColMatch[1], columns);
+    if (!leverageColumn) throw new RangeError("Unknown leverage column " + levColMatch[1]);
+  } else {
+    const lev = /([+-]?\d+(?:\.\d+)?)\s*x(?![a-z0-9]|\s*atr)/i.exec(lower)
+      ?? /leverage\s*(?:of|at|:)?\s*([+-]?\d+(?:\.\d+)?)/i.exec(lower);
+    if (lev) {
+      leverage = Number(lev[1]);
+      if (!(leverage >= 0.1 && leverage <= 200)) throw new RangeError("Leverage must be between 0.1 and 200.");
     }
   }
 
@@ -328,19 +311,28 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
   const usdMatch = /\$\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/.exec(lower);
   const sizeUsd = usdMatch ? Number(usdMatch[0].replace(/[$,\s]/g, "")) : undefined;
 
+  if (sizePct !== undefined && !(sizePct >= 0.01 && sizePct <= 100)) throw new RangeError("Invalid margin percentage.");
+  if (sizeUsd !== undefined && !(sizeUsd > 0)) throw new RangeError("Invalid margin amount.");
   const makerFeeBps = findBps(lower, ["maker fee", "maker"]);
   const takerFeeBps = findBps(lower, ["taker fee", "taker"]);
   const feeBps = makerFeeBps === undefined && takerFeeBps === undefined ? findBps(lower, ["fees", "fee", "cost"]) : undefined;
   const slippageBps = findBps(lower, ["slippage", "slip"]);
-  const fundingRateBps = findBps(lower, ["8h funding", "1h funding", "hourly funding", "funding rate", "funding"]);
-
+  // Associate the rate and its cadence before parsing either, so "4h funding" cannot silently become 8h.
+  const cadence = /(\d+(?:\.\d+)?)\s*-?(?:h|hours?|hrs?)\s+funding\b/.exec(lower);
+  const recurring = /\bfunding(?:\s+rate)?(?:\s+from\s+[\w.-]+)?(?:\s+[+-]?\d+(?:\.\d+)?\s*bps?)?\s+every\s+(\d+(?:\.\d+)?)\s*(?:h|hours?|hrs?)\b/.exec(lower);
+  const fundingRateBps = findBps(cadence ? lower.replace(cadence[0], "funding") : lower, ["hourly funding", "funding rate", "funding"]);
+  if (cadence && recurring && Number(cadence[1]) !== Number(recurring[1])) throw new RangeError("Conflicting funding intervals.");
+  const hours = cadence?.[1] ?? recurring?.[1];
+  const fundingIntervalHours = hours ? Number(hours) : lower.includes("hourly funding") ? 1 : undefined;
   let fundingRateColumn: string | undefined;
-  const frColMatch = /funding\s+from\s+([a-z0-9_.-]+)/i.exec(trimmed);
-  if (frColMatch) fundingRateColumn = matchColumn(frColMatch[1], columns);
-  else if (fundingRateBps === undefined && /(?:with|include)\s+funding/.test(lower)) {
+  const frColMatch = /funding(?:\s+rate)?\s+from\s+([a-z0-9_.-]+)/i.exec(trimmed);
+  if (frColMatch) {
+    fundingRateColumn = matchColumn(frColMatch[1], columns);
+    if (!fundingRateColumn) throw new RangeError("Unknown funding column " + frColMatch[1]);
+  } else if (fundingRateBps === undefined && (/(?:with|include)\s+funding\b/.test(lower) || fundingIntervalHours !== undefined)) {
     fundingRateColumn = matchColumn("funding_rate", columns) ?? matchColumn("funding", columns);
+    if (!fundingRateColumn) throw new RangeError("Specify a funding rate in bps or an available funding column.");
   }
-  const fundingIntervalHours = /hourly funding|1h funding/.test(lower) ? 1 : /8h funding|8-hour funding/.test(lower) ? 8 : undefined;
 
   const trailingStopPct = findPercentAfter(lower, ["trailing stop", "trail remaining", "trail runner", "trail by", "trail"])
     ?? findPercentBefore(lower, "trailing stop")
@@ -363,13 +355,16 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
   const takeProfitTargets = parseTakeProfitTargets(lower);
 
   let holdBars: number | undefined;
-  const holdMatch = /hold(?:ing)?\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*(days?|d\b|hours?|hrs?|h\b|weeks?|w\b|bars?)?/i.exec(lower);
+  const holdMatch = /\bhold(?:ing)?\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*(days?|d\b|hours?|hrs?|h\b|weeks?|w\b|minutes?|mins?|m\b|seconds?|secs?|s\b|bars?)?/i.exec(lower);
   if (holdMatch) {
     const n = Number(holdMatch[1]);
+    if (!(n > 0)) throw new RangeError("Hold duration must be positive.");
     const u = (holdMatch[2] ?? "bars").toLowerCase();
     if (u.startsWith("d")) holdBars = Math.max(1, Math.round((n * 86_400_000) / barMs));
     else if (u.startsWith("h")) holdBars = Math.max(1, Math.round((n * 3_600_000) / barMs));
     else if (u.startsWith("w")) holdBars = Math.max(1, Math.round((n * 7 * 86_400_000) / barMs));
+    else if (u.startsWith("m")) holdBars = Math.max(1, Math.round(n * 60_000 / barMs));
+    else if (u.startsWith("s")) holdBars = Math.max(1, Math.round(n * 1000 / barMs));
     else holdBars = Math.max(1, Math.round(n));
   }
 
@@ -377,14 +372,18 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
 
   let entrySegment = trimmed;
   const exitConditions: PromptCondition[] = [];
-  for (const kw of ["close when ", "exit when ", "flatten when ", "close if ", "exit if "]) {
+  let exitMatchAll = true;
+  for (const kw of ["close when ", "exit when ", "flatten when ", "close if ", "exit if ", "stop if ", "stop when "]) {
     const pos = entrySegment.toLowerCase().indexOf(kw);
     if (pos === -1) continue;
     const after = entrySegment.slice(pos + kw.length);
-    const [exitClause, ...rest] = after.split(",");
-    for (const part of exitClause.split(/\s+and\s+|\s*&\s*/i)) {
+    const [exitClause, ...rest] = after.split(/[,;]/);
+    exitMatchAll = !/\bor\b/i.test(exitClause);
+    if (!exitMatchAll && /\band\b|&/i.test(exitClause)) throw new RangeError("Use either AND or OR in an exit rule.");
+    for (const part of exitClause.split(/\s+(?:and|or)\s+|\s*&\s*/i)) {
       const c = parseConditionFragment(part, columns);
-      if (c) exitConditions.push(c);
+      if (!c) throw new RangeError("Unsupported exit condition " + part);
+      exitConditions.push(c);
     }
     entrySegment = `${entrySegment.slice(0, pos).trim()} ${rest.join(",")}`;
   }
@@ -402,8 +401,17 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
     const bodyMatch = /\b(?:when|if|after)\s+(.+)$/i.exec(seg);
     const body = bodyMatch ? bodyMatch[1] : seg;
     const matchAll = !(/\bor\b/i.test(body) && !/\band\b/i.test(body));
+    if (/\bor\b/i.test(body) && /\band\b|&/i.test(body)) throw new RangeError("Use either AND or OR in an entry rule.");
     const parts = matchAll ? body.split(/\s+and\s+|\s*&\s*/i) : body.split(/\s+or\s+/i);
-    const conditions = parts.map(p => parseConditionFragment(p, columns)).filter((c): c is PromptCondition => c !== null);
+    const conditions: PromptCondition[] = [];
+    for (const part of parts) {
+      const c = parseConditionFragment(part, columns);
+      if (c) conditions.push(c);
+      else if (/[<>=]|\b(?:above|below|cross(?:es)?|greater|less|over|under)\b/i.test(part)
+          || (bodyMatch && !/^\s*(?:hold(?:ing)?|trail|size|scale out|stop loss|take profit|move stop)\b/i.test(part))) {
+        throw new RangeError("Unsupported entry condition " + part);
+      }
+    }
     if (conditions.length > 0) entryRules.push({ side, matchAll, conditions });
   }
 
@@ -417,6 +425,7 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
     }
   }
 
+  if (signalColumn && exitConditions.length) throw new RangeError("Use an entry rule with explicit exit conditions.");
   if (entryRules.length === 0 && !signalColumn) {
     const feats = columns.slice(5);
     throw new RangeError(
@@ -445,15 +454,16 @@ export function compileDataframePrompt(bars: ReadonlyArray<DataframeBar>, prompt
   else if (holdBars !== undefined) parts.push(`holding ${holdBars} bars`);
 
   return {
-    prompt: trimmed,
+    prompt: prompt.trim(),
     summary: parts.join(", "),
     entryRules,
     exitConditions,
+    exitMatchAll,
     signalColumn,
     leverage,
     leverageColumn,
-    sizePct: sizePct !== undefined && sizePct >= 0.01 && sizePct <= 100 ? sizePct : undefined,
-    sizeUsd: sizeUsd !== undefined && sizeUsd > 0 ? sizeUsd : undefined,
+    sizePct,
+    sizeUsd,
     feeBps,
     makerFeeBps,
     takerFeeBps,
@@ -581,15 +591,15 @@ export function applyCompiledPromptToOptions(
     ...options,
     prompt: undefined,
     leverage: options.leverage ?? plan.leverage,
-    leverageColumn: options.leverageColumn ?? plan.leverageColumn,
+    leverageColumn: options.leverageColumn ?? (options.leverage === undefined ? plan.leverageColumn : undefined),
     sizePct: options.sizePct ?? plan.sizePct,
-    sizeUsd: options.sizeUsd ?? plan.sizeUsd,
+    sizeUsd: options.sizeUsd ?? (options.sizePct === undefined ? plan.sizeUsd : undefined),
     makerFeeBps: options.makerFeeBps ?? plan.makerFeeBps,
     takerFeeBps: options.takerFeeBps ?? plan.takerFeeBps,
     feeBps: options.feeBps ?? plan.feeBps,
     slippageBps: options.slippageBps ?? plan.slippageBps,
     fundingRateBps: options.fundingRateBps ?? plan.fundingRateBps,
-    fundingRateColumn: options.fundingRateColumn ?? plan.fundingRateColumn,
+    fundingRateColumn: options.fundingRateColumn ?? (options.fundingRateBps === undefined ? plan.fundingRateColumn : undefined),
     fundingIntervalHours: options.fundingIntervalHours ?? plan.fundingIntervalHours,
     stopLossPct: options.stopLossPct ?? plan.stopLossPct,
     stopLossAtr: options.stopLossAtr ?? plan.stopLossAtr,
@@ -603,11 +613,15 @@ export function applyCompiledPromptToOptions(
   };
   if (plan.entryRules.length === 0 && plan.signalColumn) {
     merged.signalColumn = plan.signalColumn;
+    if (plan.entryOrderType === "limit") merged.entryFeeTier ??= "maker";
   } else {
     const derived = computeDerivedSeries(bars, plan.derivedColumns);
     const fn: DataframeStrategyFn = (bar, ctx) => {
-      if (ctx.position && plan.exitConditions.length > 0 && plan.exitConditions.every(c => evalCond(c, bar, ctx, derived))) {
-        return { side: "close", reason: "Prompt exit condition" };
+      if (ctx.position && plan.exitConditions.length > 0) {
+        const hit = (c: PromptCondition) => evalCond(c, bar, ctx, derived);
+        if (plan.exitMatchAll === false ? plan.exitConditions.some(hit) : plan.exitConditions.every(hit)) {
+          return { side: "close", reason: "Prompt exit condition" };
+        }
       }
       for (const r of plan.entryRules) {
         const hit = r.matchAll

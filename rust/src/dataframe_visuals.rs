@@ -53,7 +53,10 @@ fn clip(s: &str, max_chars: usize) -> String {
     if chars.len() <= max_chars {
         s.to_string()
     } else {
-        let mut out: String = chars.into_iter().take(max_chars.saturating_sub(1)).collect();
+        let mut out: String = chars
+            .into_iter()
+            .take(max_chars.saturating_sub(1))
+            .collect();
         out.push('…');
         out
     }
@@ -86,6 +89,16 @@ fn fmt_usd(v: f64) -> String {
     }
 }
 
+fn price(v: f64) -> String {
+    if v < 0.0001 {
+        v.to_string()
+    } else if v < 0.01 {
+        format!("{v:.8}")
+    } else {
+        format!("{v:.4}")
+    }
+}
+
 fn short_date(iso: &str) -> String {
     iso.get(..10).unwrap_or(iso).to_string()
 }
@@ -107,21 +120,25 @@ pub fn render_backtest_card_svg(
             "#f6f5f0", "#ffffff", "#dedbd2", "#141414", "#666259", "#0f766e", "#dc2626",
         ),
     };
-    let ret_color = if res.stats.return_pct >= 0.0 { teal } else { red };
+    let ret_color = if res.stats.return_pct >= 0.0 {
+        teal
+    } else {
+        red
+    };
     let ret_str = fmt_signed_pct(res.stats.return_pct);
     let bh_str = fmt_signed_pct(res.stats.buy_hold_pct);
     let wr_str = res
         .stats
         .win_rate
-        .map(|w| format!("{w:.0}%"))
+        .map(|w| format!("{:.0}%", w.round()))
         .unwrap_or_else(|| "—".to_string());
     let exec_str = if (res.maker_fee_bps - res.taker_fee_bps).abs() > 1e-6 {
         format!(
-            "{:.0}/{:.0} bps {}",
+            "{}/{} bps {}",
             res.maker_fee_bps, res.taker_fee_bps, res.venue
         )
     } else {
-        format!("{:.0} bps {}", res.fee_bps, res.venue)
+        format!("{} bps {}", res.taker_fee_bps, res.venue)
     };
 
     let (chart_x, chart_y, chart_w, chart_h) = match options.format {
@@ -131,7 +148,7 @@ pub fn render_backtest_card_svg(
 
     let eq_vals: Vec<f64> = res.equity_curve.iter().map(|(_, v)| *v).collect();
     let bh_vals: Vec<f64> = res.benchmark_curve.iter().map(|(_, v)| *v).collect();
-    let init = res.stats.initial_cash.max(1.0);
+    let init = res.stats.initial_cash;
     let mut min_r = 0.0_f64;
     let mut max_r = 0.0_f64;
     for v in eq_vals.iter().chain(bh_vals.iter()) {
@@ -261,7 +278,7 @@ pub fn render_backtest_card_svg(
   <text x="48" y="{fy2}" fill="{red}" font-size="22" font-weight="600" font-family="ui-sans-serif, system-ui">{dd:.2}%</text>
 
   <text x="{c2}" y="{fy1}" fill="{muted}" font-size="13" font-family="ui-sans-serif, system-ui">Sharpe ratio</text>
-  <text x="{c2}" y="{fy2}" fill="{teal}" font-size="22" font-weight="600" font-family="ui-sans-serif, system-ui">{sharpe:.2}</text>
+  <text x="{c2}" y="{fy2}" fill="{teal}" font-size="22" font-weight="600" font-family="ui-sans-serif, system-ui">{sharpe}</text>
 
   <text x="{c3}" y="{fy1}" fill="{muted}" font-size="13" font-family="ui-sans-serif, system-ui">Win rate</text>
   <text x="{c3}" y="{fy2}" fill="{fg}" font-size="22" font-weight="600" font-family="ui-sans-serif, system-ui">{wr_str}</text>
@@ -284,7 +301,10 @@ pub fn render_backtest_card_svg(
         fy1 = footer_y + 6.0,
         fy2 = footer_y + 38.0,
         dd = res.stats.max_drawdown_pct,
-        sharpe = res.stats.sharpe,
+        sharpe = res
+            .stats
+            .sharpe
+            .map_or_else(|| "—".to_string(), |v| format!("{v:.2}")),
         c2 = 48.0 + col_step,
         c3 = 48.0 + col_step * 2.0,
         c4 = 48.0 + col_step * 3.0,
@@ -292,7 +312,7 @@ pub fn render_backtest_card_svg(
     )
 }
 
-/// Render a standalone interactive HTML backtest report with Quiet Ledger styling and trade tape.
+/// Render a standalone HTML backtest report with Quiet Ledger styling and trade tape.
 pub fn render_backtest_report_html(
     res: &DataframeBacktestResult,
     options: BacktestHtmlOptions,
@@ -319,23 +339,21 @@ pub fn render_backtest_report_html(
             crate::dataframe::TradeSide::Short => "SHORT",
         };
         let pnl_col = if t.pnl_usd >= 0.0 { accent } else { neg };
-        let partial = if t.is_partial {
-            format!(" ({:.0}%)", t.closed_pct)
-        } else {
-            String::new()
-        };
         rows_html.push_str(&format!(
-            "<tr><td>#{id}</td><td>{side}{partial}</td><td>{lev:.1}x</td><td>{en}</td><td>{ex}</td><td>{ep:.4}</td><td>{xp:.4}</td><td style=\"color:{pnl_col}\">{pnl:+.2}</td><td style=\"color:{pnl_col}\">{rp}</td><td>{fund:+.2}</td><td>{why}</td></tr>\n",
+            "<tr><td>#{id}</td><td>#{position}</td><td>{side}</td><td>{closed:.2}%</td><td>{lev:.2}x</td><td>{en}</td><td>{ex}</td><td>{ep}</td><td>{xp}</td><td style=\"color:{pnl_col}\">{pnl:+.2}</td><td style=\"color:{pnl_col}\">{rp}</td><td>{fees:.4}</td><td>{fund:+.4}</td><td>{why}</td></tr>\n",
             id = t.id,
+            position = t.position_id,
+            closed = t.closed_pct,
+            fees = t.fees_usd,
             side = side_label,
             lev = t.leverage,
-            en = escape_xml(&short_date(&t.entry_iso)),
-            ex = escape_xml(&short_date(&t.exit_iso)),
-            ep = t.entry_price,
-            xp = t.exit_price,
+            en = escape_xml(&t.entry_iso),
+            ex = escape_xml(&t.exit_iso),
+            ep = price(t.entry_price),
+            xp = price(t.exit_price),
             pnl = t.pnl_usd,
             rp = fmt_signed_pct(t.return_pct),
-            fund = -t.funding_usd,
+            fund = if t.funding_usd.abs() < 0.00005 { 0.0 } else { -t.funding_usd },
             why = escape_xml(&t.trigger_reason),
         ));
     }
@@ -357,8 +375,14 @@ pub fn render_backtest_report_html(
   .kpi label {{ display: block; font-size: 12px; color: {muted}; margin-bottom: 6px; }}
   .kpi strong {{ font-size: 20px; font-variant-numeric: tabular-nums; }}
   table {{ width: 100%; border-collapse: collapse; background: {surface}; border: 1px solid {border}; border-radius: 10px; overflow: hidden; font-size: 13px; font-variant-numeric: tabular-nums; }}
-  th, td {{ padding: 10px 12px; border-bottom: 1px solid {border}; text-align: left; }}
+  th, td {{ white-space: nowrap; padding: 10px 12px; border-bottom: 1px solid {border}; text-align: left; }}
   th {{ color: {muted}; font-weight: 500; }}
+  @media (max-width: 560px) {{
+    body {{ padding: 12px; }}
+    .kpis {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }}
+    .kpi {{ padding: 10px; overflow-wrap: anywhere; }}
+    .kpi strong {{ font-size: 16px; }}
+  }}
 </style>
 </head>
 <body>
@@ -368,18 +392,18 @@ pub fn render_backtest_report_html(
     <div class="kpi"><label>Return</label><strong>{ret}</strong></div>
     <div class="kpi"><label>End Equity</label><strong>{eq}</strong></div>
     <div class="kpi"><label>Max Drawdown</label><strong>{dd:.2}%</strong></div>
-    <div class="kpi"><label>Sharpe</label><strong>{sh:.2}</strong></div>
+    <div class="kpi"><label>Sharpe</label><strong>{sh}</strong></div>
     <div class="kpi"><label>Win Rate</label><strong>{wr}</strong></div>
-    <div class="kpi"><label>Avg Leverage</label><strong>{lev:.1}x</strong></div>
+    <div class="kpi"><label>Avg Leverage</label><strong>{lev}</strong></div>
     <div class="kpi"><label>Total Fees</label><strong>${fees:.2}</strong></div>
-    <div class="kpi"><label>Net Funding</label><strong>${fund:.2}</strong></div>
+    <div class="kpi"><label>Funding P&amp;L</label><strong>${fund:.2}</strong></div>
   </div>
-  <table>
-    <thead><tr><th>#</th><th>Side</th><th>Lev</th><th>Entry</th><th>Exit</th><th>Entry Px</th><th>Exit Px</th><th>PnL ($)</th><th>Return</th><th>Funding</th><th>Reason</th></tr></thead>
+  <div style="overflow-x:auto" role="region" aria-label="Trade tape" tabindex="0"><table>
+    <thead><tr><th>Fill</th><th>Position</th><th>Side</th><th>Closed (% of initial)</th><th>Lev</th><th>Entry</th><th>Exit</th><th>Entry Px</th><th>Exit Px</th><th>Net P&amp;L ($)</th><th>Return</th><th>Fees ($)</th><th>Funding P&amp;L ($)</th><th>Reason</th></tr></thead>
     <tbody>
       {rows_html}
     </tbody>
-  </table>
+  </table></div>
 </div>
 </body>
 </html>"#,
@@ -387,14 +411,24 @@ pub fn render_backtest_report_html(
         ret = fmt_signed_pct(res.stats.return_pct),
         eq = escape_xml(&fmt_usd(res.stats.end_equity)),
         dd = res.stats.max_drawdown_pct,
-        sh = res.stats.sharpe,
+        sh = res
+            .stats
+            .sharpe
+            .map_or_else(|| "—".to_string(), |v| format!("{v:.2}")),
         wr = res
             .stats
             .win_rate
             .map(|w| format!("{w:.1}%"))
             .unwrap_or_else(|| "—".to_string()),
-        lev = res.stats.avg_leverage,
+        lev = res
+            .stats
+            .avg_leverage
+            .map_or_else(|| "—".to_string(), |v| format!("{v:.1}x")),
         fees = res.stats.total_fees_usd,
-        fund = res.stats.total_funding_usd,
+        fund = if res.stats.total_funding_usd.abs() < 0.005 {
+            0.0
+        } else {
+            -res.stats.total_funding_usd
+        },
     )
 }
