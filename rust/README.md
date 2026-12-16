@@ -1,101 +1,50 @@
-# Defiance (Rust)
+# Defiance
 
-The Rust framework for agentic finance. Run local causal simulations with real perpetual mechanics and Quiet Ledger charts, pull live market and alt feeds from Defiance AI Studio (`https://defiance.so`), build FlowGraphs, stream SSE state, and route guarded execution on Defiance (`https://api.defiance.so`) and connected venues.
+The Rust framework for agentic finance. Backtest custom data locally, export SVG or HTML charts, pull live market feeds, and trade across venues.
 
 ## Install
 
-Requires Rust 1.89+. Add the `defiance` crate from `defiancelab/defiance`:
+Requires Rust 1.89 or later.
+
+```sh
+cargo add defiance
+```
+
+For offline backtesting and chart export with zero HTTP dependencies, disable default features in `Cargo.toml`.
 
 ```toml
 [dependencies]
-defiance = { git = "https://github.com/defiancelab/defiance" }
+defiance = { version = "0.2", default-features = false }
 ```
 
-For offline local backtesting and chart export with zero HTTP dependencies:
+## Backtest custom data
 
-```toml
-[dependencies]
-defiance = { git = "https://github.com/defiancelab/defiance", default-features = false }
-```
-
-## Run a first replay
-
-Paste this into `src/main.rs` and run `cargo run`. This example reads the entry signal and 10× leverage from the first row, fills at the next open, and closes at the final price. With costs set to zero, a move from 100 to 105 returns 50% on the allocated cash.
+Pass any OHLCV CSV or rows with a plain-English prompt, a `signal_column`, or a callback. Simulates perpetual leverage, isolated liquidation, 8-hour funding, maker and taker fees, partial exits, and trailing or ATR stops.
 
 ```rust
-use defiance::{backtest_dataframe, BacktestOptions, DataframeInput};
+use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let csv = "ts,open,close,signal,lev
-2026-01-01T00:00:00Z,100,100,1,10
-2026-01-01T01:00:00Z,100,102,,1
-2026-01-01T02:00:00Z,102,105,,1";
-    let result = backtest_dataframe(
+    let csv = "ts,open,close,score\n\
+2026-01-01T00:00:00Z,100,100,1.5\n\
+2026-01-01T01:00:00Z,100,103,0.4\n\
+2026-01-01T02:00:00Z,103,106,0.2";
+
+    let res = backtest_dataframe(
         &DataframeInput::Csv(csv.into()),
-        BacktestOptions::new("DEMO-PERP")
-            .signal_column("signal")
-            .leverage_column("lev")
-            .fee_bps(0.0),
+        BacktestOptions::new("SOL-PERP").prompt(
+            "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6%, trail by 2%, 1 bps 8h funding",
+        ),
     )?;
-    assert!((result.stats.return_pct - 50.0).abs() < 1e-8);
-    assert_eq!(result.stats.win_rate, Some(100.0));
-    println!("{:.2}%", result.stats.return_pct);
+    println!("Return {:.2}%  Win rate {:?}", res.stats.return_pct, res.stats.win_rate);
+    res.save_svg("card.svg", BacktestCardOptions::default())?;
     Ok(())
 }
 ```
 
-To try a prompt on the same data, replace the two column setters with `.prompt("Long when signal > 0, leverage from lev")`. Explicit builder settings take precedence over the corresponding prompt values, including `.leverage(1.0)` and `.fee_bps(0.0)`.
+## Run live
 
-In Rust 0.2, undefined metrics such as win rate without exits, or profit factor without losses, return `None`. Use `stats.position_win_rate_pct` to count a position with several partial exits once. Use `SignalOrder::reduce_initial(30.0)` for 30% of the original size or `SignalOrder::reduce(30.0)` for 30% of the remainder.
-
-## Local causal backtest
-
-Run any OHLCV dataframe or CSV offline with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker fee tiers, partial exits, and dynamic trailing/ATR stops.
-
-```rust
-use defiance::{
-    backtest_dataframe, BacktestCardOptions, BacktestHtmlOptions, BacktestOptions,
-    DataframeInput, SignalOrder, TakeProfitTarget,
-};
-
-let res = backtest_dataframe(
-    &DataframeInput::Csv(csv_text),
-    BacktestOptions::new("SOL-PERP")
-        .name("SOL Perp Breakout")
-        .leverage(10.0)
-        .maker_fee_bps(2.0)
-        .taker_fee_bps(4.0)
-        .funding_rate_bps(1.0)
-        .trailing_stop_pct(2.5)
-        .breakeven_trigger_pct(3.0)
-        .take_profit_targets(vec![
-            TakeProfitTarget::profit_pct(3.0, 30.0)
-                .of_initial(true)
-                .move_stop_to_breakeven(true)
-                .reason("TP1 hit"),
-            TakeProfitTarget::profit_pct(6.0, 30.0)
-                .of_initial(true)
-                .activate_trailing_stop(true)
-                .reason("TP2 hit"),
-        ])
-        .strategy(|bar, ctx| {
-            let score = bar.feature_f64("score").unwrap_or(0.0);
-            if ctx.position.is_none() && score > 1.0 {
-                return Some(SignalOrder::long().reason("Score > 1.0"));
-            }
-            None
-        }),
-)?;
-
-println!(
-    "Return {:.2}% | Win rate {:?} | Funding ${:.2}",
-    res.stats.return_pct, res.stats.win_rate, res.stats.total_funding_usd
-);
-res.save_svg("card.svg", BacktestCardOptions::default())?;
-res.save_html("report.html", BacktestHtmlOptions::default())?;
-```
-
-## Live feeds, cloud replay, and guarded execution
+Public market lookups and cloud backtests work without sign-in. Attach a wallet session to manage saved strategies and execute live orders.
 
 ```rust
 use defiance::{DefianceClient, RunBacktestOptions};
@@ -112,6 +61,6 @@ let job = client
 println!("{}", job["result"]["report"]["return_pct"]);
 ```
 
-## Full docs
+## Docs
 
-See [docs.defiance.so/sdk/rust](https://docs.defiance.so/sdk/rust) and [docs.defiance.so/sdk/dataframe-backtesting](https://docs.defiance.so/sdk/dataframe-backtesting).
+Full reference and examples live at [docs.defiance.so/sdk/rust](https://docs.defiance.so/sdk/rust) and [docs.defiance.so/sdk/dataframe-backtesting](https://docs.defiance.so/sdk/dataframe-backtesting).

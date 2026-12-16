@@ -1,6 +1,6 @@
 # Defiance
 
-The Rust framework for agentic finance. Backtest custom data locally, pull live feeds, and trade perpetuals, prediction markets, and LPs from one codebase.
+The Rust framework for agentic finance. Pull live market and alternative data, backtest strategies offline, and route capital across venues from one codebase.
 
 | Runtime | Install | Guide |
 | --- | --- | --- |
@@ -9,9 +9,9 @@ The Rust framework for agentic finance. Backtest custom data locally, pull live 
 | Python | `pip install defiance-sdk` | [python/README.md](python/README.md) |
 | Docs | Framework reference | [docs.defiance.so](https://docs.defiance.so/sdk/overview) |
 
-## Backtest custom data locally
+## Prove an idea offline
 
-Pass any OHLCV CSV or rows with a plain-English prompt or callback. Runs offline with leverage, liquidation, funding, maker and taker fees, partial exits, trailing stops, and SVG or HTML charts.
+Pass any OHLCV CSV or rows with a plain-English prompt or callback. Simulates leverage, liquidation, funding, maker and taker fees, partial exits, trailing stops, and SVG or HTML charts.
 
 ```rust
 use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
@@ -26,9 +26,9 @@ println!("Return {:.2}%  Win rate {:?}", res.stats.return_pct, res.stats.win_rat
 res.save_svg("card.svg", BacktestCardOptions::default())?;
 ```
 
-## Backtest on live Defiance feeds
+## Run live
 
-Public market lookups and cloud replays work without sign-in.
+Pull live feeds, run cloud replays, and trade across connected venues.
 
 ```rust
 use defiance::{DefianceClient, RunBacktestOptions};
