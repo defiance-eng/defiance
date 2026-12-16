@@ -4,7 +4,7 @@ The Rust framework for agentic finance. Backtest custom data locally, export SVG
 
 ## Install
 
-Requires Rust 1.89 or later.
+Requires Rust 1.89 or later. Published on [crates.io](https://crates.io/crates/defiance).
 
 ```sh
 cargo add defiance

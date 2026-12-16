@@ -2,12 +2,12 @@
 
 The Rust framework for agentic finance. Pull live market and alternative data, backtest strategies offline, and route capital across venues from one codebase.
 
-| Runtime | Install | Guide |
-| --- | --- | --- |
-| **Rust (default)** | `cargo add defiance` | [rust/README.md](rust/README.md) |
-| TypeScript | `npm install defiance-sdk` | [typescript/README.md](typescript/README.md) |
-| Python | `pip install defiance-sdk` | [python/README.md](python/README.md) |
-| Docs | Framework reference | [docs.defiance.so](https://docs.defiance.so/sdk/overview) |
+| Runtime | Package | Install | Guide |
+| --- | --- | --- | --- |
+| **Rust (default)** | [crates.io/crates/defiance](https://crates.io/crates/defiance) | `cargo add defiance` | [rust/README.md](rust/README.md) |
+| TypeScript | [npmjs.com/package/defiance-sdk](https://www.npmjs.com/package/defiance-sdk) | `npm install defiance-sdk` | [typescript/README.md](typescript/README.md) |
+| Python | [pypi.org/project/defiance-sdk](https://pypi.org/project/defiance-sdk/) | `pip install defiance-sdk` | [python/README.md](python/README.md) |
+| Docs | [docs.defiance.so](https://docs.defiance.so/sdk/overview) | Framework reference | [Quickstart](https://docs.defiance.so/sdk/quickstart) |
 
 ## Prove an idea offline
 

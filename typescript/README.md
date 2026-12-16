@@ -4,7 +4,7 @@ Backtest custom data locally, export SVG or HTML charts, pull live Defiance feed
 
 ## Install
 
-Requires Node.js 20 or later.
+Requires Node.js 20 or later. Published on [npm](https://www.npmjs.com/package/defiance-sdk).
 
 ```sh
 npm install defiance-sdk

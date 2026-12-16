@@ -4,7 +4,7 @@ Backtest custom data locally, export SVG or HTML charts, pull live Defiance feed
 
 ## Install
 
-Requires Python 3.11 or later. Add `[signing]` for local wallet signing with `eth-account`.
+Requires Python 3.11 or later. Published on [PyPI](https://pypi.org/project/defiance-sdk/). Add `[signing]` for local wallet signing with `eth-account`.
 
 ```sh
 pip install defiance-sdk
