@@ -1,7 +1,7 @@
 /**
  * Defiance Quiet Ledger aesthetics for custom dataframe backtests:
  * - Strategy-first Proposal 4 shareable SVG cards (16:9 X landscape 2400x1350 and 4:5 mobile portrait 1440x1800)
- * - Standalone interactive HTML report with candlestick + equity curve, trade markers, hover tooltips, and PNG export
+ * - Standalone interactive HTML report with embedded SVG share cards (SVG/PNG export), interactive candlestick + trade-marker price chart, hover tooltips, walk-forward folds, and trade tape
  */
 
 import type { DataframeBacktestResult } from "./dataframe.js";
@@ -460,9 +460,8 @@ export async function svgToPngBlob(svgMarkup: string): Promise<Blob> {
 
 /**
  * Render a standalone, self-contained interactive Defiance Quiet Ledger HTML report.
- * Includes the 16:9 & 4:5 share card switcher with 1-click SVG/PNG download, interactive
- * candlestick + trade-marker price chart, interactive equity/drawdown chart, walk-forward folds,
- * and full trade tape.
+ * Includes the 16:9 & 4:5 equity-curve share card switcher with 1-click SVG/PNG download,
+ * interactive candlestick + trade-marker price chart, walk-forward folds, and full trade tape.
  */
 export function renderBacktestReportHtml(
   result: DataframeBacktestResult,
@@ -476,8 +475,6 @@ export function renderBacktestReportHtml(
 
   const safeJson = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
   const compactBars = result.bars.slice(-240).map(b => [b.iso.slice(0, 16).replace("T", " "), b.open, b.high, b.low, b.close]);
-  const compactEq = downsample(result.equityCurve, 240);
-  const compactBench = downsample(result.benchmarkCurve, 240);
   const compactTrades = result.trades.map(t => ({
     id: t.id,
     side: t.side,
@@ -667,8 +664,6 @@ const CARD_16X9 = ${safeJson(card16x9)};
 const CARD_4X5 = ${safeJson(card4x5)};
 const BARS = ${safeJson(compactBars)};
 const TRADES = ${safeJson(compactTrades)};
-const EQ = ${safeJson(compactEq)};
-const BENCH = ${safeJson(compactBench)};
 const POS_COLOR = ${safeJson(p.positive)};
 const NEG_COLOR = ${safeJson(p.negative)};
 const BORDER_COLOR = ${safeJson(p.border)};

@@ -259,7 +259,7 @@ export interface DataframeBacktestResult {
   };
   /** Render a Defiance Quiet Ledger Strategy-first SVG share card (`16:9` or `4:5`, `dark` or `paper`). */
   toSvg: (options?: BacktestCardOptions) => string;
-  /** Render a standalone interactive Defiance Quiet Ledger HTML report with candlestick + equity charts and trade tape. */
+  /** Render a standalone interactive Defiance Quiet Ledger HTML report with embedded equity-curve share cards, an interactive candlestick price chart, walk-forward folds, and trade tape. */
   toHtml: (options?: BacktestHtmlOptions) => string;
   /** Browser helper: rasterize the SVG card into a 2x retina PNG Blob (`2400x1350` or `1440x1800`). */
   toPngBlob: (options?: BacktestCardOptions) => Promise<Blob>;

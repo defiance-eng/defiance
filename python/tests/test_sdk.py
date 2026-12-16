@@ -29,7 +29,6 @@ from defiance_sdk import (
     DefianceClient,
     FlowBuilder,
     WalletSessionManager,
-    async_authenticate_with_wallet,
     authenticate_with_wallet,
     build_house_close_typed_data,
     build_house_margin_typed_data,
