@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from defiance_sdk import DefianceClient
+from defiance_ai import DefianceClient
 
 
 def main() -> None:

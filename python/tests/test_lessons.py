@@ -6,7 +6,7 @@ import email.utils
 import httpx
 import pytest
 
-from defiance_sdk import (
+from defiance_ai import (
     DefianceApiError,
     DefianceClient,
     check_live_action,

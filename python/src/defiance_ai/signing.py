@@ -283,7 +283,7 @@ def _require_eth_account() -> tuple[Any, Any, Any]:
         from eth_account.messages import encode_defunct, encode_typed_data
     except ImportError as exc:
         raise ImportError(
-            "eth-account is required for local wallet signing. Install with: pip install 'defiance-sdk[signing]'"
+            "eth-account is required for local wallet signing. Install with: pip install 'defiance-ai[signing]'"
         ) from exc
     return Account, encode_defunct, encode_typed_data
 

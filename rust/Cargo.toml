@@ -1,11 +1,11 @@
 [package]
-name = "defiance"
+name = "defiance-ai"
 version = "0.2.1"
 edition = "2021"
 rust-version = "1.89"
 description = "The Rust framework for agentic finance. Research, simulate, validate, and trade perpetuals, prediction markets, and LPs from one codebase."
 license = "MIT"
-repository = "https://github.com/defiancelab/defiance"
+repository = "https://github.com/defiancelab/defiance-ai"
 homepage = "https://docs.defiance.so/framework/overview"
 keywords = ["defiance", "agentic-finance", "backtesting", "trading", "perpetuals"]
 categories = ["finance", "api-bindings"]

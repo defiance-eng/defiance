@@ -64,10 +64,10 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          CODE=$(curl -sS -A "defiancelab-ci" -o /dev/null -w "%{http_code}" "https://crates.io/api/v1/crates/defiance/${VERSION}")
-          echo "crates.io defiance@${VERSION} -> HTTP ${CODE}"
+          CODE=$(curl -sS -A "defiancelab-ci" -o /dev/null -w "%{http_code}" "https://crates.io/api/v1/crates/defiance-ai/${VERSION}")
+          echo "crates.io defiance-ai@${VERSION} -> HTTP ${CODE}"
           if [ "$CODE" = "200" ]; then
-            echo "defiance@${VERSION} is already published on crates.io, skipping."
+            echo "defiance-ai@${VERSION} is already published on crates.io, skipping."
             exit 0
           fi
           cargo publish
@@ -92,17 +92,17 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION=$(node -p 'require("./package.json").version')
-          EXISTING=$(npm view "defiance-sdk@${VERSION}" version 2>/dev/null || true)
-          echo "npm defiance-sdk@${VERSION} -> existing='${EXISTING}'"
+          EXISTING=$(npm view "defiance-ai@${VERSION}" version 2>/dev/null || true)
+          echo "npm defiance-ai@${VERSION} -> existing='${EXISTING}'"
           if [ "$EXISTING" = "$VERSION" ]; then
-            echo "defiance-sdk@${VERSION} is already published on npm, skipping."
+            echo "defiance-ai@${VERSION} is already published on npm, skipping."
             exit 0
           fi
           npm ci
           OUT=$(npm publish --access public 2>&1) || {
             echo "$OUT"
             if echo "$OUT" | grep -qi "cannot publish over the previously published"; then
-              echo "defiance-sdk@${VERSION} is already published on npm, skipping."
+              echo "defiance-ai@${VERSION} is already published on npm, skipping."
               exit 0
             fi
             exit 1
@@ -126,10 +126,10 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          CODE=$(curl -sS -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/defiance-sdk/${VERSION}/json")
-          echo "PyPI defiance-sdk@${VERSION} -> HTTP ${CODE}"
+          CODE=$(curl -sS -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/defiance-ai/${VERSION}/json")
+          echo "PyPI defiance-ai@${VERSION} -> HTTP ${CODE}"
           if [ "$CODE" = "200" ]; then
-            echo "defiance-sdk@${VERSION} is already published on PyPI, skipping."
+            echo "defiance-ai@${VERSION} is already published on PyPI, skipping."
             exit 0
           fi
           uv build

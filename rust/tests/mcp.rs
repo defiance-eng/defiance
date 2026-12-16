@@ -1,6 +1,6 @@
 #![cfg(feature = "client")]
 
-use defiance::{ClientOptions, DefianceClient, DefianceError};
+use defiance_ai::{ClientOptions, DefianceClient, DefianceError};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

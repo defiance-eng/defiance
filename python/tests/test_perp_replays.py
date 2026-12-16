@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from defiance_sdk import backtest_dataframe, parse_dataframe
+from defiance_ai import backtest_dataframe, parse_dataframe
 
 
 FIXTURES = json.loads((Path(__file__).parents[2] / "fixtures" / "perp-replays.json").read_text())

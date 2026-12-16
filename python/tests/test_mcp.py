@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from defiance_sdk import AsyncDefianceClient, DefianceApiError, DefianceClient, MCP_URL
+from defiance_ai import AsyncDefianceClient, DefianceApiError, DefianceClient, MCP_URL
 
 
 def _make_handler(seen: list[dict]):

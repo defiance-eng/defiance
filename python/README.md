@@ -4,11 +4,11 @@ Backtest custom data locally, export SVG or HTML charts, pull live Defiance feed
 
 ## Install
 
-Requires Python 3.11 or later. Published on [PyPI](https://pypi.org/project/defiance-sdk/). Add `[signing]` for local wallet signing with `eth-account`.
+Requires Python 3.11 or later. Published on [PyPI](https://pypi.org/project/defiance-ai/). Add `[signing]` for local wallet signing with `eth-account`.
 
 ```sh
-pip install defiance-sdk
-pip install "defiance-sdk[signing]"
+pip install defiance-ai
+pip install "defiance-ai[signing]"
 ```
 
 ## Backtest custom data
@@ -16,7 +16,7 @@ pip install "defiance-sdk[signing]"
 Pass a pandas DataFrame, Polars DataFrame, list of dicts, or CSV with a plain-English prompt, a `signal_column`, or a callback. Simulates perpetual leverage, isolated liquidation, 8-hour funding, maker and taker fees, partial exits, and trailing or ATR stops.
 
 ```python
-from defiance_sdk import backtest_dataframe
+from defiance_ai import backtest_dataframe
 
 res = backtest_dataframe(
     df,
@@ -34,7 +34,7 @@ res.save_html("report.html", theme="dark")
 Public market reads and cloud backtests work without sign-in. Use `DefianceClient` or `AsyncDefianceClient` with a wallet session to manage saved strategies, stream SSE events, and execute live orders.
 
 ```python
-from defiance_sdk import DefianceClient
+from defiance_ai import DefianceClient
 
 with DefianceClient() as client:
     job = client.studio.run_backtest({

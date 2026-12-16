@@ -1,5 +1,5 @@
 use chrono::{TimeZone, Utc};
-use defiance::{
+use defiance_ai::{
     backtest_dataframe, BacktestCardFormat, BacktestCardOptions, BacktestCardTheme,
     BacktestHtmlOptions, BacktestOptions, CellValue, DataframeInput, DataframeRow, FeeTier, FillOn,
     FundingRateUnit, SignalOrder, TakeProfitTarget, TradeExitReason,

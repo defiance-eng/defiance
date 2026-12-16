@@ -4,10 +4,10 @@ Backtest custom data locally, export SVG or HTML charts, pull live Defiance feed
 
 ## Install
 
-Requires Node.js 20 or later. Published on [npm](https://www.npmjs.com/package/defiance-sdk).
+Requires Node.js 20 or later. Published on [npm](https://www.npmjs.com/package/defiance-ai).
 
 ```sh
-npm install defiance-sdk
+npm install defiance-ai
 ```
 
 ## Backtest custom data
@@ -16,7 +16,7 @@ Pass any OHLCV rows, columnar dataframe, or CSV with a plain-English prompt, a `
 
 ```ts
 import { writeFileSync } from "node:fs";
-import { backtestDataframe } from "defiance-sdk";
+import { backtestDataframe } from "defiance-ai";
 
 const res = backtestDataframe(rows, {
   pair: "SOL-PERP",
@@ -33,7 +33,7 @@ writeFileSync("report.html", res.toHtml({ theme: "dark" }));
 Public market reads and cloud backtests work without sign-in. Attach a wallet session with `auth.challenge` and `auth.verify` (or `createWalletSessionManager`) to manage saved strategies and execute live orders.
 
 ```ts
-import { DefianceClient } from "defiance-sdk";
+import { DefianceClient } from "defiance-ai";
 
 const client = new DefianceClient();
 const job = await client.studio.runBacktest({

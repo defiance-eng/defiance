@@ -1,7 +1,7 @@
 """Public read-only example: fetch HyperEVM config, venue markets, and Studio instruments."""
 from __future__ import annotations
 
-from defiance_sdk import DefianceClient
+from defiance_ai import DefianceClient
 
 
 def main() -> None:

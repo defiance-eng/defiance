@@ -1,4 +1,4 @@
-"""Comprehensive offline unit & protocol tests for defiance-sdk (Python)."""
+"""Comprehensive offline unit & protocol tests for defiance-ai (Python)."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +15,7 @@ from eth_account.messages import _hash_eip191_message, encode_defunct, encode_ty
 import httpx
 import pytest
 
-from defiance_sdk import (
+from defiance_ai import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
     CUSTOM_MODEL_FORMULA_VARS,
     DEE_VIEWS_MARKET,
@@ -1109,7 +1109,7 @@ async def test_dee_markets_ordering_batching_cache_and_isolation(
         raise AssertionError(f"unexpected path {path}")
 
     now = [100.0]
-    monkeypatch.setattr("defiance_sdk.dee.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("defiance_ai.dee.time.monotonic", lambda: now[0])
 
     with DefianceClient(transport=httpx.MockTransport(build_response)) as client:
         first = client.dee.markets()
@@ -1298,9 +1298,9 @@ async def test_studio_run_backtest_sync_and_async(monkeypatch: pytest.MonkeyPatc
         sleeps.append(seconds)
         clock[0] += seconds
 
-    monkeypatch.setattr("defiance_sdk.client.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("defiance_sdk.client.time.sleep", fake_sleep)
-    monkeypatch.setattr("defiance_sdk.client.asyncio.sleep", fake_async_sleep)
+    monkeypatch.setattr("defiance_ai.client.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("defiance_ai.client.time.sleep", fake_sleep)
+    monkeypatch.setattr("defiance_ai.client.asyncio.sleep", fake_async_sleep)
 
     bodies: list[dict[str, Any]] = []
     polls_until_done = [2]
@@ -1361,9 +1361,9 @@ async def test_strategies_client_sync_and_async(monkeypatch: pytest.MonkeyPatch)
         sleeps.append(seconds)
         clock[0] += seconds
 
-    monkeypatch.setattr("defiance_sdk.strategies.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("defiance_sdk.strategies.time.sleep", fake_sleep)
-    monkeypatch.setattr("defiance_sdk.strategies.asyncio.sleep", fake_async_sleep)
+    monkeypatch.setattr("defiance_ai.strategies.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("defiance_ai.strategies.time.sleep", fake_sleep)
+    monkeypatch.setattr("defiance_ai.strategies.asyncio.sleep", fake_async_sleep)
 
     recorded: list[tuple[str, str, str | None, Any]] = []
     replay_polls = [0]

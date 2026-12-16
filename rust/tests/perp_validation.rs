@@ -1,4 +1,4 @@
-use defiance::{
+use defiance_ai::{
     backtest_dataframe, parse_dataframe, BacktestOptions, DataframeInput, SignalOrder,
     TakeProfitTarget,
 };
@@ -165,7 +165,7 @@ fn explicit_defaults_override_prompt_leverage_costs_funding_and_size() {
 
 #[test]
 fn exits_read_their_own_column_even_when_the_entry_feature_is_absent() {
-    use defiance::{DataframeRuleSpec, RuleOperator};
+    use defiance_ai::{DataframeRuleSpec, RuleOperator};
     let input = DataframeInput::Json(json!([
         {"ts":1,"open":100,"close":100,"enter":1,"sig":true},
         {"ts":2,"open":100,"close":100,"exit":1,"sig":false},
@@ -196,7 +196,7 @@ fn exits_read_their_own_column_even_when_the_entry_feature_is_absent() {
 
 #[test]
 fn callback_ladder_uses_initial_percentages_and_reconciles_the_last_leg() {
-    use defiance::{BacktestHtmlOptions, FeeTier};
+    use defiance_ai::{BacktestHtmlOptions, FeeTier};
     let input = DataframeInput::Json(prompts()["rows"].clone());
     let result = backtest_dataframe(
         &input,

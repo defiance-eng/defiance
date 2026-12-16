@@ -4,17 +4,17 @@ The Rust framework for agentic finance. Backtest custom data locally, export SVG
 
 ## Install
 
-Requires Rust 1.89 or later. Published on [crates.io](https://crates.io/crates/defiance).
+Requires Rust 1.89 or later. Published on [crates.io](https://crates.io/crates/defiance-ai).
 
 ```sh
-cargo add defiance
+cargo add defiance-ai
 ```
 
 For offline backtesting and chart export with zero HTTP dependencies, disable default features in `Cargo.toml`.
 
 ```toml
 [dependencies]
-defiance = { version = "0.2", default-features = false }
+defiance-ai = { version = "0.2", default-features = false }
 ```
 
 ## Backtest custom data
@@ -22,7 +22,7 @@ defiance = { version = "0.2", default-features = false }
 Pass any OHLCV CSV or rows with a plain-English prompt, a `signal_column`, or a callback. Simulates perpetual leverage, isolated liquidation, 8-hour funding, maker and taker fees, partial exits, and trailing or ATR stops.
 
 ```rust
-use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
+use defiance_ai::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let csv = "ts,open,close,score\n\
@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Public market lookups and cloud backtests work without sign-in. Attach a wallet session to manage saved strategies and execute live orders.
 
 ```rust
-use defiance::{DefianceClient, RunBacktestOptions};
+use defiance_ai::{DefianceClient, RunBacktestOptions};
 use serde_json::json;
 
 let client = DefianceClient::new()?;

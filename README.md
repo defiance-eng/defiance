@@ -4,9 +4,9 @@ The Rust framework for agentic finance. Pull live market and alternative data, b
 
 | Runtime | Package | Install | Guide |
 | --- | --- | --- | --- |
-| **Rust (default)** | [crates.io/crates/defiance](https://crates.io/crates/defiance) | `cargo add defiance` | [rust/README.md](rust/README.md) |
-| TypeScript | [npmjs.com/package/defiance-sdk](https://www.npmjs.com/package/defiance-sdk) | `npm install defiance-sdk` | [typescript/README.md](typescript/README.md) |
-| Python | [pypi.org/project/defiance-sdk](https://pypi.org/project/defiance-sdk/) | `pip install defiance-sdk` | [python/README.md](python/README.md) |
+| **Rust (default)** | [crates.io/crates/defiance-ai](https://crates.io/crates/defiance-ai) | `cargo add defiance-ai` | [rust/README.md](rust/README.md) |
+| TypeScript | [npmjs.com/package/defiance-ai](https://www.npmjs.com/package/defiance-ai) | `npm install defiance-ai` | [typescript/README.md](typescript/README.md) |
+| Python | [pypi.org/project/defiance-ai](https://pypi.org/project/defiance-ai/) | `pip install defiance-ai` | [python/README.md](python/README.md) |
 | Docs | [docs.defiance.so](https://docs.defiance.so/framework/overview) | Framework reference | [Quickstart](https://docs.defiance.so/framework/quickstart) |
 
 ## Prove an idea offline
@@ -14,7 +14,7 @@ The Rust framework for agentic finance. Pull live market and alternative data, b
 Pass any OHLCV CSV or rows with a plain-English prompt or callback. Simulates leverage, liquidation, funding, maker and taker fees, partial exits, trailing stops, and SVG or HTML charts.
 
 ```rust
-use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
+use defiance_ai::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
 
 let res = backtest_dataframe(
     &DataframeInput::Csv(csv_text),
@@ -31,7 +31,7 @@ res.save_svg("card.svg", BacktestCardOptions::default())?;
 Pull live feeds, run cloud replays, and trade across connected venues.
 
 ```rust
-use defiance::{DefianceClient, RunBacktestOptions};
+use defiance_ai::{DefianceClient, RunBacktestOptions};
 use serde_json::json;
 
 let client = DefianceClient::new()?;

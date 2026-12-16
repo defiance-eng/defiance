@@ -4,7 +4,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from defiance_sdk import (
+from defiance_ai import (
     backtest_dataframe,
     parse_dataframe,
     render_backtest_card_svg,

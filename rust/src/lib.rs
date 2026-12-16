@@ -7,7 +7,7 @@
 //! ## Offline dataframe backtest
 //!
 //! ```rust,no_run
-//! use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
+//! use defiance_ai::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
 //!
 //! let csv = "\
 //! ts,open,high,low,close,signal

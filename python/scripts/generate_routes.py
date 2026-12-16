@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate src/defiance_sdk/routes.py from the shared public OpenAPI specifications.
+"""Generate src/defiance_ai/routes.py from the shared public OpenAPI specifications.
 
 Usage:
   python3 -I scripts/generate_routes.py
@@ -11,7 +11,7 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCS = ROOT.parent.parent / "defiance-api-doc" / "api-reference"
-OUT = ROOT / "src" / "defiance_sdk" / "routes.py"
+OUT = ROOT / "src" / "defiance_ai" / "routes.py"
 METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
 
