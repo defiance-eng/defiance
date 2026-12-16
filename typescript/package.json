@@ -2,6 +2,13 @@
   "name": "defiance-sdk",
   "version": "0.1.2",
   "description": "TypeScript SDK for custom dataframe backtesting, Quiet Ledger trading charts, Defiance AI Studio, and the Defiance Venue.",
+  "license": "MIT",
+  "homepage": "https://docs.defiance.so/sdk/overview",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/defiancelab/defiance.git",
+    "directory": "typescript"
+  },
   "keywords": [
     "defiance",
     "backtest",
