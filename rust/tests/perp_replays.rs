@@ -257,3 +257,58 @@ fn close_fill_win_rate_and_walk_forward_folds() {
     assert_eq!(res.walk_forward_folds.len(), 4);
     assert!(res.to_svg(BacktestCardOptions::default()).contains(">34%</text>"));
 }
+
+#[test]
+fn prompt_compiles_custom_columns_perps_partial_exits_and_derived_dips() {
+    // 1. Custom dataframe columns + perp leverage + partial TP ladder + trailing stop + funding + maker/taker fees
+    let bars = vec![
+        serde_json::json!({ "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "score": 1.5 }),
+        serde_json::json!({ "open": 100.0, "high": 103.5, "low": 99.5, "close": 102.0, "score": 0.4 }),
+        serde_json::json!({ "open": 102.0, "high": 110.0, "low": 101.0, "close": 109.0, "score": 0.3 }),
+        serde_json::json!({ "open": 109.0, "high": 109.5, "low": 106.0, "close": 107.0, "score": -0.2 }),
+    ];
+    let res = backtest_dataframe(
+        &make_rows(&bars),
+        BacktestOptions::new("SOL-PERP").prompt(
+            "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6% activate trailing stop, trail remaining by 2%, 2 bps maker, 4 bps taker, 1 bps 8h funding",
+        ),
+    )
+    .unwrap();
+    let plan = res.compiled_prompt.as_ref().expect("compiled_prompt present");
+    assert_eq!(plan.leverage, Some(10.0));
+    assert_eq!(plan.maker_fee_bps, Some(2.0));
+    assert_eq!(plan.taker_fee_bps, Some(4.0));
+    assert_eq!(plan.funding_rate_bps, Some(1.0));
+    assert_eq!(plan.take_profit_targets.len(), 2);
+    assert_eq!(plan.trailing_stop_pct, Some(2.0));
+    assert_eq!(res.stats.partial_exits, 2);
+    assert_eq!(res.trades.len(), 3);
+    assert_eq!(res.trades[2].exit_reason, TradeExitReason::TrailingStop);
+    assert!(res.stats.return_pct > 50.0);
+
+    // 2. Derived OHLCV dip prompt with hold duration ("Buy after a 5% drop and hold 16 hours")
+    let dip_bars = vec![
+        serde_json::json!({ "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0 }),
+        serde_json::json!({ "open": 100.0, "high": 100.0, "low": 94.0, "close": 94.0 }),
+        serde_json::json!({ "open": 94.0, "high": 98.0, "low": 94.0, "close": 97.0 }),
+        serde_json::json!({ "open": 97.0, "high": 102.0, "low": 97.0, "close": 101.0 }),
+        serde_json::json!({ "open": 101.0, "high": 102.0, "low": 100.0, "close": 101.0 }),
+    ];
+    let dip = backtest_dataframe(
+        &make_rows(&dip_bars),
+        BacktestOptions::new("ETH-PERP").prompt("Buy after a 5% drop and hold 16 hours, 0 bps fee"),
+    )
+    .unwrap();
+    assert_eq!(dip.compiled_prompt.as_ref().unwrap().hold_bars, Some(2));
+    assert_eq!(dip.trades.len(), 1);
+    assert_eq!(dip.trades[0].exit_reason, TradeExitReason::HoldLimit);
+    assert!(dip.stats.return_pct > 7.0);
+
+    // 3. Unparseable prompt fails loud with helpful column hints
+    let err = backtest_dataframe(
+        &make_rows(&bars),
+        BacktestOptions::new("SOL-PERP").prompt("do something cool"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("score"));
+}

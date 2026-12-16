@@ -15,6 +15,13 @@ from numbers import Real
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, Sequence, overload
 
+from .dataframe_prompt import (
+    CompiledPromptPlan,
+    PromptCondition,
+    PromptEntryRule,
+    build_prompt_strategy,
+    compile_dataframe_prompt,
+)
 from .dataframe_visuals import render_backtest_card_svg, render_backtest_report_html
 
 TradeSide = Literal["long", "short"]
@@ -244,6 +251,7 @@ class DataframeBacktestResult:
     trades: list[DataframeTrade]
     walk_forward_folds: list[WalkForwardFold]
     flow: dict[str, str]
+    compiled_prompt: CompiledPromptPlan | None = None
 
     def to_svg(
         self,
@@ -620,6 +628,7 @@ def backtest_dataframe(
     strategy: Callable[[DataframeBar, StrategyContext], Any] | None = None,
     signal_column: str | None = None,
     rule: Mapping[str, Any] | None = None,
+    prompt: str | None = None,
     name: str | None = None,
     description: str | None = None,
     initial_cash: float = 10_000.0,
@@ -662,8 +671,55 @@ def backtest_dataframe(
 ) -> DataframeBacktestResult:
     """Run a strictly causal backtest on a custom dataframe and return metrics + Defiance visual exporters."""
     bars = parse_dataframe(dataframe)
-    if sum(x is not None for x in (strategy, signal_column, rule)) != 1:
-        raise ValueError("Provide exactly one of strategy, signal_column or rule.")
+    if sum(x is not None for x in (strategy, signal_column, rule, prompt)) != 1:
+        raise ValueError("Provide exactly one of strategy, signal_column, rule or prompt.")
+    compiled_prompt: CompiledPromptPlan | None = None
+    if prompt is not None:
+        compiled_prompt = compile_dataframe_prompt(bars, prompt)
+        if leverage == 1.0 and compiled_prompt.leverage is not None:
+            leverage = compiled_prompt.leverage
+        if leverage_column is None:
+            leverage_column = compiled_prompt.leverage_column
+        if size_pct == 100.0 and compiled_prompt.size_pct is not None:
+            size_pct = compiled_prompt.size_pct
+        if size_usd is None:
+            size_usd = compiled_prompt.size_usd
+        if maker_fee_bps is None:
+            maker_fee_bps = compiled_prompt.maker_fee_bps
+        if taker_fee_bps is None:
+            taker_fee_bps = compiled_prompt.taker_fee_bps
+        if fee_bps == 5.0 and compiled_prompt.fee_bps is not None:
+            fee_bps = compiled_prompt.fee_bps
+        if slippage_bps == 0.0 and compiled_prompt.slippage_bps is not None:
+            slippage_bps = compiled_prompt.slippage_bps
+        if funding_rate_bps == 0.0 and compiled_prompt.funding_rate_bps is not None:
+            funding_rate_bps = compiled_prompt.funding_rate_bps
+        if funding_rate_column is None:
+            funding_rate_column = compiled_prompt.funding_rate_column
+        if funding_interval_hours == 8.0 and compiled_prompt.funding_interval_hours is not None:
+            funding_interval_hours = compiled_prompt.funding_interval_hours
+        if stop_loss_pct is None:
+            stop_loss_pct = compiled_prompt.stop_loss_pct
+        if stop_loss_atr is None:
+            stop_loss_atr = compiled_prompt.stop_loss_atr
+        if take_profit_pct is None:
+            take_profit_pct = compiled_prompt.take_profit_pct
+        if take_profit_atr is None:
+            take_profit_atr = compiled_prompt.take_profit_atr
+        if trailing_stop_pct is None:
+            trailing_stop_pct = compiled_prompt.trailing_stop_pct
+        if trailing_stop_atr is None:
+            trailing_stop_atr = compiled_prompt.trailing_stop_atr
+        if breakeven_trigger_pct is None:
+            breakeven_trigger_pct = compiled_prompt.breakeven_trigger_pct
+        if take_profit_targets is None and compiled_prompt.take_profit_targets:
+            take_profit_targets = list(compiled_prompt.take_profit_targets)
+        if hold_bars is None:
+            hold_bars = compiled_prompt.hold_bars
+        if not compiled_prompt.entry_rules and compiled_prompt.signal_column is not None:
+            signal_column = compiled_prompt.signal_column
+        else:
+            strategy = build_prompt_strategy(bars, compiled_prompt)
     _validate_order(locals())
     _number("initial_cash", initial_cash)
     for bps in (fee_bps, maker_fee_bps, taker_fee_bps):
@@ -1414,8 +1470,8 @@ def backtest_dataframe(
     flow_map: dict[str, str] = {
         "data_title": (flow or {}).get("data_title", clean_pair),
         "data_subtitle": (flow or {}).get("data_subtitle", f"{len(bars)} {iv} bars"),
-        "strategy_title": (flow or {}).get("strategy_title", strat_title),
-        "strategy_subtitle": (flow or {}).get("strategy_subtitle", strat_sub),
+        "strategy_title": (flow or {}).get("strategy_title", compiled_prompt.summary if compiled_prompt else strat_title),
+        "strategy_subtitle": (flow or {}).get("strategy_subtitle", "Compiled from prompt" if compiled_prompt else strat_sub),
         "order_title": (flow or {}).get("order_title", order_action),
         "order_subtitle": (flow or {}).get("order_subtitle", ", ".join(order_sub_parts)),
     }
@@ -1447,4 +1503,5 @@ def backtest_dataframe(
         trades=trades,
         walk_forward_folds=folds,
         flow=flow_map,
+        compiled_prompt=compiled_prompt,
     )

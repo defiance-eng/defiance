@@ -185,3 +185,44 @@ def test_leverage_partial_exits_dynamic_stops_funding_and_fee_tiers() -> None:
     assert len(f_res.trades) == 2
     assert f_res.trades[0].is_partial is True
     assert abs(sum(t.pnl_usd for t in f_res.trades) - f_res.stats.pnl_usd) < 0.01
+
+
+def test_prompt_compiles_custom_columns_perps_and_derived_dips():
+    base = 1_767_225_600_000  # 2026-01-01T00:00:00Z
+    bars = [
+        {"ts": base + 0 * 8 * 3_600_000, "open": 100, "high": 101, "low": 99, "close": 100, "score": 1.5},
+        {"ts": base + 1 * 8 * 3_600_000, "open": 100, "high": 103.5, "low": 99.5, "close": 102, "score": 0.4},
+        {"ts": base + 2 * 8 * 3_600_000, "open": 102, "high": 110, "low": 101, "close": 109, "score": 0.3},
+        {"ts": base + 3 * 8 * 3_600_000, "open": 109, "high": 109.5, "low": 106, "close": 107, "score": -0.2},
+    ]
+    res = backtest_dataframe(
+        bars,
+        pair="SOL-PERP",
+        prompt="Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6% activate trailing stop, trail remaining by 2%, 2 bps maker, 4 bps taker, 1 bps 8h funding",
+    )
+    assert res.compiled_prompt is not None
+    assert res.compiled_prompt.leverage == 10.0
+    assert res.compiled_prompt.maker_fee_bps == 2.0
+    assert res.compiled_prompt.taker_fee_bps == 4.0
+    assert res.compiled_prompt.funding_rate_bps == 1.0
+    assert len(res.compiled_prompt.take_profit_targets) == 2
+    assert res.stats.partial_exits == 2
+    assert len(res.trades) == 3
+    assert res.trades[2].exit_reason == "trailing_stop"
+    assert res.stats.return_pct > 50.0
+
+    dip = backtest_dataframe(
+        [
+            {"ts": base + 0 * 8 * 3_600_000, "open": 100, "high": 100, "low": 100, "close": 100},
+            {"ts": base + 1 * 8 * 3_600_000, "open": 100, "high": 100, "low": 94, "close": 94},
+            {"ts": base + 2 * 8 * 3_600_000, "open": 94, "high": 98, "low": 94, "close": 97},
+            {"ts": base + 3 * 8 * 3_600_000, "open": 97, "high": 102, "low": 97, "close": 101},
+            {"ts": base + 4 * 8 * 3_600_000, "open": 101, "high": 102, "low": 100, "close": 101},
+        ],
+        pair="ETH-PERP",
+        prompt="Buy after a 5% drop and hold 16 hours, 0 bps fee",
+    )
+    assert dip.compiled_prompt is not None
+    assert dip.compiled_prompt.hold_bars == 2
+    assert dip.trades[0].exit_reason == "hold_limit"
+    assert dip.stats.return_pct > 7.0

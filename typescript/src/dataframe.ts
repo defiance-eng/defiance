@@ -10,6 +10,11 @@ import {
   type BacktestCardOptions,
   type BacktestHtmlOptions,
 } from "./dataframe-visuals.js";
+import {
+  applyCompiledPromptToOptions,
+  compileDataframePrompt,
+  type CompiledPromptPlan,
+} from "./dataframe-prompt.js";
 
 /** A single OHLCV + custom-feature bar in a normalized dataframe. */
 export interface DataframeBar {
@@ -332,6 +337,8 @@ export interface DataframeBacktestOptions {
   signalColumn?: string;
   /** Declarative single-column threshold or crossover rule. */
   rule?: DataframeRuleSpec;
+  /** Plain-English strategy prompt compiled causally against this dataframe's columns and bar interval. */
+  prompt?: string;
   /** Number of equal-length walk-forward folds to summarize (default `4` when `>= 40` bars, `0` to disable). */
   walkForwardFolds?: number;
   /** Optional custom labels for the Defiance Studio Flow diagram rendered on cards and reports. */
@@ -460,6 +467,7 @@ export interface DataframeBacktestResult {
   bars: DataframeBar[];
   trades: DataframeTrade[];
   walkForwardFolds: WalkForwardFold[];
+  compiledPrompt?: CompiledPromptPlan;
   flow: Required<Pick<FlowBlockSummary, "dataTitle" | "dataSubtitle" | "strategyTitle" | "strategySubtitle" | "orderTitle" | "orderSubtitle">> & {
     modelTitle?: string;
     modelSubtitle?: string;
@@ -853,8 +861,8 @@ function validateOrder(order: Partial<SignalOrder>) {
 }
 
 function validateOptions(options: DataframeBacktestOptions, bars: DataframeBar[]) {
-  if ([options.strategy, options.rule, options.signalColumn].filter(v => v !== undefined).length !== 1) {
-    throw new TypeError("Provide exactly one of strategy, signalColumn or rule.");
+  if ([options.strategy, options.rule, options.signalColumn, options.prompt].filter(v => v !== undefined).length !== 1) {
+    throw new TypeError("Provide exactly one of strategy, signalColumn, rule or prompt.");
   }
   const rule = options.rule;
   for (const name of [options.signalColumn, options.leverageColumn, options.fundingRateColumn, options.fundingPriceColumn,
@@ -1049,9 +1057,18 @@ interface InternalPosition extends OpenPositionState {
  */
 export function backtestDataframe(
   dataframe: DataframeInput,
-  options: DataframeBacktestOptions,
+  rawOptions: DataframeBacktestOptions,
 ): DataframeBacktestResult {
   const bars = parseDataframe(dataframe);
+  let options = rawOptions;
+  let compiledPrompt: CompiledPromptPlan | undefined;
+  if (rawOptions.prompt !== undefined) {
+    if ([rawOptions.strategy, rawOptions.rule, rawOptions.signalColumn].some(v => v !== undefined)) {
+      throw new TypeError("Provide exactly one of strategy, signalColumn, rule or prompt.");
+    }
+    compiledPrompt = compileDataframePrompt(bars, rawOptions.prompt);
+    options = applyCompiledPromptToOptions(rawOptions, bars, compiledPrompt);
+  }
   validateOptions(options, bars);
   const pair = options.pair.trim() || "CUSTOM";
   const initialCash = options.initialCash ?? 10_000;
@@ -1737,8 +1754,8 @@ export function backtestDataframe(
     dataTitle: options.flow?.dataTitle ?? pair,
     dataSubtitle: options.flow?.dataSubtitle ?? `${bars.length} ${interval} bars`,
     ...(options.flow?.modelTitle ? { modelTitle: options.flow.modelTitle, modelSubtitle: options.flow.modelSubtitle ?? "Custom model" } : {}),
-    strategyTitle: options.flow?.strategyTitle ?? strategyTitle,
-    strategySubtitle: options.flow?.strategySubtitle ?? strategySubtitle,
+    strategyTitle: options.flow?.strategyTitle ?? (compiledPrompt ? compiledPrompt.summary : strategyTitle),
+    strategySubtitle: options.flow?.strategySubtitle ?? (compiledPrompt ? "Compiled from prompt" : strategySubtitle),
     orderTitle: options.flow?.orderTitle ?? orderAction,
     orderSubtitle: options.flow?.orderSubtitle ?? orderSubParts.join(", "),
   };
@@ -1766,6 +1783,7 @@ export function backtestDataframe(
     bars,
     trades,
     walkForwardFolds,
+    ...(compiledPrompt ? { compiledPrompt } : {}),
     flow,
     toSvg: (cardOpts) => renderBacktestCardSvg(result, cardOpts),
     toHtml: (htmlOpts) => renderBacktestReportHtml(result, htmlOpts),

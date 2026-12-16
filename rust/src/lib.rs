@@ -37,6 +37,7 @@ pub mod dataframe_visuals;
 pub mod error;
 pub mod flow;
 pub mod live;
+pub mod prompt;
 pub mod routes;
 pub mod streams;
 
@@ -74,6 +75,7 @@ pub use flow::{
     FlowReference, CUSTOM_MODEL_ALLOWED_FUNCTIONS, CUSTOM_MODEL_FORMULA_VARS, FLOW_CATALOG_NODES,
 };
 pub use live::{check_live_action, live_action_body, LiveActionParams};
+pub use prompt::{compile_prompt, CompiledPromptPlan, PromptCondition, PromptEntryRule};
 pub use routes::{lookup_route, Credential, RouteSpec, Surface};
 pub use streams::{parse_sse_text, SseEvent, SseParser};
 

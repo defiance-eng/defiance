@@ -9,21 +9,19 @@ The Rust framework for agentic finance. Pull live market and alternative data, p
 | Python | Python 3.11+ | [python/README.md](python/README.md) |
 | Docs | Quickstart and framework reference | [docs.defiance.so/sdk/quickstart](https://docs.defiance.so/sdk/quickstart/) |
 
-## Prove an idea offline
+## Prove an idea offline (custom data + prompt or callback)
 
-Replay any OHLCV CSV, rows, or dataframe locally with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and Quiet Ledger SVG or HTML charts. Rust, TypeScript, Python, and MCP all verify against the same deterministic replay fixtures in `fixtures/perp-replays.json`.
+Pass any OHLCV CSV, rows, or dataframe along with a plain-English `prompt`, a causal callback, a `signal_column`, or a `rule`. Run offline with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker tiers, partial exits, dynamic trailing/ATR stops, and Quiet Ledger SVG or HTML charts. Rust, TypeScript, Python, and MCP all verify against the same deterministic replay fixtures in `fixtures/perp-replays.json`.
 
 ```rust
 use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
 
 let res = backtest_dataframe(
     &DataframeInput::Csv(csv_text),
-    BacktestOptions::new("SOL-PERP")
-        .signal_column("signal")
-        .leverage(5.0)
-        .maker_fee_bps(2.0)
-        .taker_fee_bps(4.0)
-        .funding_rate_bps(1.0),
+    BacktestOptions::new("SOL-PERP").prompt(
+        "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, \
+         30% at +6% activate trailing stop, trail remaining by 2%, 2 bps maker, 4 bps taker, 1 bps 8h funding",
+    ),
 )?;
 println!("Return {:.2}% | Win rate {:?}", res.stats.return_pct, res.stats.win_rate);
 res.save_svg("card.svg", BacktestCardOptions::default())?;
@@ -33,16 +31,23 @@ res.save_svg("card.svg", BacktestCardOptions::default())?;
 import { writeFileSync } from "node:fs";
 import { backtestDataframe } from "defiance-sdk";
 
-const res = backtestDataframe(rows, { pair: "SOL-PERP", signalColumn: "signal", leverage: 5 });
-console.log(res.stats.returnPct, res.stats.winRate);
+const res = backtestDataframe(rows, {
+  pair: "SOL-PERP",
+  prompt: "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6% activate trailing stop, trail remaining by 2%, 1 bps 8h funding",
+});
+console.log(res.stats.returnPct, res.stats.winRate, res.compiledPrompt?.summary);
 writeFileSync("card.svg", res.toSvg({ format: "16:9", theme: "dark" }));
 ```
 
 ```python
 from defiance_sdk import backtest_dataframe
 
-res = backtest_dataframe(df, pair="SOL-PERP", signal_column="signal", leverage=5)
-print(res.stats.return_pct, res.stats.win_rate)
+res = backtest_dataframe(
+    df,
+    pair="SOL-PERP",
+    prompt="Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6% activate trailing stop, trail remaining by 2%, 1 bps 8h funding",
+)
+print(res.stats.return_pct, res.stats.win_rate, res.compiled_prompt.summary)
 res.save_svg("card.svg", format="16:9", theme="dark")
 ```
 

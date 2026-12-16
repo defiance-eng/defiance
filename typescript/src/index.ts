@@ -56,5 +56,7 @@ export type {
   TradeSide,
   WalkForwardFold,
 } from "./dataframe.js";
+export { compileDataframePrompt } from "./dataframe-prompt.js";
+export type { CompiledPromptPlan, PromptCondition, PromptEntryRule } from "./dataframe-prompt.js";
 export { renderBacktestCardSvg, renderBacktestReportHtml, svgToPngBlob } from "./dataframe-visuals.js";
 export type { BacktestCardFormat, BacktestCardOptions, BacktestCardTheme, BacktestHtmlOptions } from "./dataframe-visuals.js";

@@ -344,3 +344,40 @@ test("dynamic stops (breakeven, ATR stop, update), perpetual funding cost, and m
   assert.equal(beRes.trades[0].exitReason, "breakeven_stop");
   assert.equal(beRes.trades[0].exitPrice, 100);
 });
+
+test("backtestDataframe compiles natural-language prompt against custom columns and derived dips", () => {
+  const start = Date.UTC(2026, 0, 1);
+  const bars = [
+    { ts: start + 0 * 8 * 3_600_000, open: 100, high: 101, low: 99, close: 100, score: 1.5 },
+    { ts: start + 1 * 8 * 3_600_000, open: 100, high: 103.5, low: 99.5, close: 102, score: 0.4 },
+    { ts: start + 2 * 8 * 3_600_000, open: 102, high: 110, low: 101, close: 109, score: 0.3 },
+    { ts: start + 3 * 8 * 3_600_000, open: 109, high: 109.5, low: 106, close: 107, score: -0.2 },
+  ];
+  const res = backtestDataframe(bars, {
+    pair: "SOL-PERP",
+    prompt: "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, 30% at +6% activate trailing stop, trail remaining by 2%, 2 bps maker, 4 bps taker, 1 bps 8h funding",
+  });
+  assert.equal(res.compiledPrompt?.leverage, 10);
+  assert.equal(res.compiledPrompt?.makerFeeBps, 2);
+  assert.equal(res.compiledPrompt?.takerFeeBps, 4);
+  assert.equal(res.compiledPrompt?.fundingRateBps, 1);
+  assert.equal(res.compiledPrompt?.takeProfitTargets.length, 2);
+  assert.equal(res.stats.partialExits, 2);
+  assert.equal(res.trades.length, 3);
+  assert.equal(res.trades[2].exitReason, "trailing_stop");
+  assert.ok(res.stats.returnPct > 50);
+
+  const dip = backtestDataframe(
+    [
+      { ts: start + 0 * 8 * 3_600_000, open: 100, high: 100, low: 100, close: 100 },
+      { ts: start + 1 * 8 * 3_600_000, open: 100, high: 100, low: 94, close: 94 },
+      { ts: start + 2 * 8 * 3_600_000, open: 94, high: 98, low: 94, close: 97 },
+      { ts: start + 3 * 8 * 3_600_000, open: 97, high: 102, low: 97, close: 101 },
+      { ts: start + 4 * 8 * 3_600_000, open: 101, high: 102, low: 100, close: 101 },
+    ],
+    { pair: "ETH-PERP", prompt: "Buy after a 5% drop and hold 16 hours, 0 bps fee" },
+  );
+  assert.equal(dip.compiledPrompt?.holdBars, 2);
+  assert.equal(dip.trades[0].exitReason, "hold_limit");
+  assert.ok(dip.stats.returnPct > 7);
+});

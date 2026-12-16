@@ -2,6 +2,7 @@ use crate::dataframe_visuals::{
     render_backtest_card_svg, render_backtest_report_html, BacktestCardOptions, BacktestHtmlOptions,
 };
 use crate::error::{DefianceError, Result};
+use crate::prompt::{apply_compiled_prompt, compile_prompt, CompiledPromptPlan};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -490,6 +491,7 @@ pub struct BacktestOptions {
     pub walk_forward_folds: Option<usize>,
     pub signal_column: Option<String>,
     pub rule: Option<DataframeRuleSpec>,
+    pub prompt: Option<String>,
     pub strategy: Option<StrategyCallback>,
 }
 
@@ -538,6 +540,7 @@ impl BacktestOptions {
             walk_forward_folds: None,
             signal_column: None,
             rule: None,
+            prompt: None,
             strategy: None,
         }
     }
@@ -692,6 +695,11 @@ impl BacktestOptions {
         self
     }
 
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompt = Some(prompt.into());
+        self
+    }
+
     pub fn strategy<F>(mut self, f: F) -> Self
     where
         F: Fn(&DataframeBar, &StrategyContext<'_>) -> Option<SignalOrder> + 'static,
@@ -809,6 +817,8 @@ pub struct DataframeBacktestResult {
     pub benchmark_curve: Vec<(String, f64)>,
     pub walk_forward_folds: Vec<WalkForwardFold>,
     pub flow_summary: FlowBlockSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiled_prompt: Option<CompiledPromptPlan>,
 }
 
 impl DataframeBacktestResult {
@@ -1400,7 +1410,7 @@ fn compute_sharpe_and_sortino(curve: &[(String, f64)], bars_per_year: f64) -> (f
 /// Run a strictly causal backtest on any custom OHLCV + feature dataframe.
 pub fn backtest_dataframe(
     input: &DataframeInput,
-    options: BacktestOptions,
+    mut options: BacktestOptions,
 ) -> Result<DataframeBacktestResult> {
     if options.pair.trim().is_empty() {
         return Err(DefianceError::InvalidInput(
@@ -1417,13 +1427,29 @@ pub fn backtest_dataframe(
             "leverage must be between 0.1 and 200.".to_string(),
         ));
     }
-    if options.strategy.is_none() && options.signal_column.is_none() && options.rule.is_none() {
+    if options.strategy.is_none()
+        && options.signal_column.is_none()
+        && options.rule.is_none()
+        && options.prompt.is_none()
+    {
         return Err(DefianceError::InvalidInput(
-            "Provide strategy, signal_column, or rule.".to_string(),
+            "Provide strategy, signal_column, rule, or prompt.".to_string(),
         ));
     }
 
     let bars = parse_dataframe(input)?;
+    let compiled_prompt = if let Some(ref p) = options.prompt {
+        let plan = compile_prompt(&bars, p)?;
+        apply_compiled_prompt(&mut options, &bars, &plan);
+        Some(plan)
+    } else {
+        None
+    };
+    if !options.leverage.is_finite() || options.leverage < 0.1 || options.leverage > 200.0 {
+        return Err(DefianceError::InvalidInput(
+            "leverage must be between 0.1 and 200.".to_string(),
+        ));
+    }
     let (detected_interval, bars_per_year) = detect_interval(&bars);
     let interval = options.interval.clone().unwrap_or(detected_interval);
     let atr_series = compute_causal_atr(&bars, options.atr_period, options.atr_column.as_deref());
@@ -1441,14 +1467,18 @@ pub fn backtest_dataframe(
     let funding_interval_ms = (options.funding_interval_hours * 3_600_000.0).round() as i64;
     let maint_rate = options.maintenance_margin_pct / 100.0;
 
-    let strategy_title = if let Some(ref col) = options.signal_column {
+    let strategy_title = if let Some(ref plan) = compiled_prompt {
+        plan.summary.clone()
+    } else if let Some(ref col) = options.signal_column {
         format!("Signal ({col})")
     } else if let Some(ref r) = options.rule {
         format!("{} {:?}", r.column, r.operator)
     } else {
         "Custom Strategy".to_string()
     };
-    let strategy_subtitle = if let Some(ref col) = options.signal_column {
+    let strategy_subtitle = if compiled_prompt.is_some() {
+        "Compiled from natural-language prompt".to_string()
+    } else if let Some(ref col) = options.signal_column {
         format!("Precomputed {col} column")
     } else if let Some(ref r) = options.rule {
         format!("{} threshold {}", r.column, r.threshold)
@@ -2634,5 +2664,6 @@ pub fn backtest_dataframe(
         benchmark_curve,
         walk_forward_folds,
         flow_summary,
+        compiled_prompt,
     })
 }

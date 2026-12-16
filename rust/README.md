@@ -18,9 +18,25 @@ For offline local backtesting and chart export with zero HTTP dependencies:
 defiance = { git = "https://github.com/defiance-eng/defiance", subdirectory = "rust", default-features = false }
 ```
 
-## Local causal backtest
+## Local causal backtest (prompt or callback)
 
-Run any OHLCV dataframe or CSV offline with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker fee tiers, partial exits, and dynamic trailing/ATR stops.
+Run any OHLCV dataframe or CSV offline from a plain-English `prompt` (compiled causally against your columns and bar interval) or a typed Rust callback, with perpetual leverage, isolated liquidation, UTC funding boundaries, maker/taker fee tiers, partial exits, and dynamic trailing/ATR stops.
+
+```rust
+use defiance::{backtest_dataframe, BacktestCardOptions, BacktestOptions, DataframeInput};
+
+let res = backtest_dataframe(
+    &DataframeInput::Csv(csv_text),
+    BacktestOptions::new("SOL-PERP").prompt(
+        "Long 10x when score > 1.0, scale out 30% at +3% move stop to breakeven, \
+         30% at +6% activate trailing stop, trail remaining by 2%, 2 bps maker, 4 bps taker, 1 bps 8h funding",
+    ),
+)?;
+println!("Compiled: {}", res.compiled_prompt.as_ref().unwrap().summary);
+res.save_svg("card.svg", BacktestCardOptions::default())?;
+```
+
+Or pass a full Rust closure for arbitrary stateful execution logic:
 
 ```rust
 use defiance::{

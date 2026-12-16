@@ -61,6 +61,7 @@ from .dataframe import (
     backtest_dataframe,
     parse_dataframe,
 )
+from .dataframe_prompt import CompiledPromptPlan, PromptCondition, PromptEntryRule, compile_dataframe_prompt
 from .dataframe_visuals import render_backtest_card_svg, render_backtest_report_html
 from .flow import (
     CUSTOM_MODEL_ALLOWED_FUNCTIONS,
@@ -201,6 +202,10 @@ __all__ = [
     "DataframeBacktestResult",
     "parse_dataframe",
     "backtest_dataframe",
+    "compile_dataframe_prompt",
+    "CompiledPromptPlan",
+    "PromptCondition",
+    "PromptEntryRule",
     "render_backtest_card_svg",
     "render_backtest_report_html",
 ]
