@@ -112,3 +112,76 @@ def test_backtest_dataframe_causal_and_visuals(tmp_path: Path) -> None:
     out_html = res.save_html(tmp_path / "report.html")
     assert out_svg.read_text(encoding="utf-8").startswith("<svg")
     assert out_html.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
+def test_leverage_partial_exits_dynamic_stops_funding_and_fee_tiers() -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    # 1. Leverage + leverage_column + win_rate alias + liquidation
+    trend = [
+        {"ts": (start + timedelta(days=i)).isoformat().replace("+00:00", "Z"), "open": px, "high": px + 1, "low": px - 0.5, "close": px, "lev": 10, "sig": 1 if i < 3 else 0}
+        for i, px in enumerate([100.0, 100.0, 105.0, 110.0, 110.0])
+    ]
+    res_10x = backtest_dataframe(trend, pair="BTC-PERP", signal_column="sig", leverage_column="lev", fee_bps=0)
+    assert abs(res_10x.stats.return_pct - 100.0) < 0.05
+    assert res_10x.stats.avg_leverage == 10.0
+    assert res_10x.stats.win_rate == res_10x.stats.win_rate_pct == 100.0
+
+    crash = [
+        {"ts": (start + timedelta(days=0)).isoformat().replace("+00:00", "Z"), "open": 100, "high": 101, "low": 99, "close": 100, "sig": 1},
+        {"ts": (start + timedelta(days=1)).isoformat().replace("+00:00", "Z"), "open": 100, "high": 101, "low": 88, "close": 99, "sig": 1},
+        {"ts": (start + timedelta(days=2)).isoformat().replace("+00:00", "Z"), "open": 99, "high": 104, "low": 98, "close": 104, "sig": 0},
+    ]
+    liq = backtest_dataframe(crash, pair="ETH-PERP", signal_column="sig", leverage=10, fee_bps=4)
+    assert liq.stats.liquidations == 1
+    assert liq.trades[0].exit_reason == "liquidation"
+    assert liq.stats.end_equity == 0.0
+
+    # 2. Partial exits (declarative TP1 30% + TP2 30% + trailing stop 40%) + maker/taker fees
+    rows = [
+        {"ts": (start + timedelta(hours=0)).isoformat().replace("+00:00", "Z"), "open": 100, "high": 101, "low": 99, "close": 100},
+        {"ts": (start + timedelta(hours=1)).isoformat().replace("+00:00", "Z"), "open": 100, "high": 106, "low": 99.5, "close": 105},
+        {"ts": (start + timedelta(hours=2)).isoformat().replace("+00:00", "Z"), "open": 105, "high": 112, "low": 104, "close": 111},
+        {"ts": (start + timedelta(hours=3)).isoformat().replace("+00:00", "Z"), "open": 111, "high": 116, "low": 110, "close": 115},
+        {"ts": (start + timedelta(hours=4)).isoformat().replace("+00:00", "Z"), "open": 115, "high": 116, "low": 107, "close": 108},
+        {"ts": (start + timedelta(hours=5)).isoformat().replace("+00:00", "Z"), "open": 108, "high": 109, "low": 106, "close": 107},
+    ]
+    part = backtest_dataframe(
+        rows,
+        pair="SOL-PERP",
+        leverage=2,
+        maker_fee_bps=2,
+        taker_fee_bps=4,
+        take_profit_targets=[
+            {"profit_pct": 5, "close_pct": 30, "of_initial": True, "move_stop_to_breakeven": True, "reason": "TP1 5%"},
+            {"profit_pct": 10, "close_pct": 30, "of_initial": True, "reason": "TP2 10%"},
+        ],
+        trailing_stop_pct=5,
+        strategy=lambda _b, ctx: {"side": "long", "order_type": "limit", "reason": "Limit entry"} if ctx.index == 0 else None,
+    )
+    assert len(part.trades) == 3
+    assert part.stats.partial_exits == 2
+    assert part.stats.completed_positions == 1
+    assert part.trades[0].entry_fee_tier == "maker"
+    assert part.trades[0].exit_fee_tier == "maker"
+    assert part.trades[2].exit_reason == "trailing_stop"
+    assert part.trades[2].exit_fee_tier == "taker"
+    assert abs(sum(t.pnl_usd for t in part.trades) - part.stats.pnl_usd) < 0.01
+
+    # 3. Funding rate cost over 8h intervals + imperative reduce
+    f_bars = [
+        {"ts": (start + timedelta(hours=8 * i)).isoformat().replace("+00:00", "Z"), "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "fr": 0.001}
+        for i in range(12)
+    ]
+    f_res = backtest_dataframe(
+        f_bars,
+        pair="BTC-PERP",
+        leverage=5,
+        fee_bps=0,
+        funding_rate_column="fr",
+        funding_interval_hours=8,
+        strategy=lambda _b, ctx: {"side": "long"} if ctx.index == 0 else ({"side": "reduce", "pct": 50, "reason": "Half off"} if ctx.index == 5 else ({"side": "close"} if ctx.index == 10 else None)),
+    )
+    assert f_res.stats.total_funding_usd > 0
+    assert len(f_res.trades) == 2
+    assert f_res.trades[0].is_partial is True
+    assert abs(sum(t.pnl_usd for t in f_res.trades) - f_res.stats.pnl_usd) < 0.01

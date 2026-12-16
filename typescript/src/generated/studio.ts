@@ -2172,9 +2172,13 @@ export interface operations {
                 /** @description For flows: stablecoin_mints, exchange_flows, cex_flows, coinbase_cvd, open_interest or liquidations. */
                 feed?: string;
                 handle?: string;
+                /** @description Pass "1" to return historical bars alongside the latest snapshot. */
+                includeBars?: "0" | "1";
                 interval?: string;
                 keyword?: string;
                 kind?: components["schemas"]["LiveAltKind"];
+                /** @description Pass "1" with kind="custom" to list available dynamic datasets. */
+                list?: "0" | "1";
                 lookback?: string;
                 market?: string;
                 panel?: string;

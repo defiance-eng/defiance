@@ -110,8 +110,10 @@ function clip(raw: string, maxChars: number): string {
 
 function fmtSignedPct(v: number, digits = 2): string {
   if (!Number.isFinite(v)) return "0.00%";
-  const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return `${sign}${Math.abs(v).toFixed(digits)}%`;
+  const rounded = Number(Math.abs(v).toFixed(digits));
+  if (rounded === 0) return `${(0).toFixed(digits)}%`;
+  const sign = v > 0 ? "+" : "-";
+  return `${sign}${rounded.toFixed(digits)}%`;
 }
 
 function fmtUsdShort(v: number): string {
@@ -478,12 +480,16 @@ export function renderBacktestReportHtml(
   const compactTrades = result.trades.map(t => ({
     id: t.id,
     side: t.side,
+    isPartial: t.isPartial,
+    closedPct: t.closedPct,
+    leverage: Number(t.leverage.toFixed(1)),
     entryIso: t.entryIso.slice(0, 16).replace("T", " "),
     exitIso: t.exitIso.slice(0, 16).replace("T", " "),
     entryPrice: Number(t.entryPrice.toFixed(4)),
     exitPrice: Number(t.exitPrice.toFixed(4)),
     pnlUsd: Number(t.pnlUsd.toFixed(2)),
     returnPct: Number(t.returnPct.toFixed(2)),
+    fundingUsd: Number(t.fundingUsd.toFixed(2)),
     holdBars: t.holdBars,
     exitReason: t.exitReason,
     triggerReason: t.triggerReason,
@@ -514,7 +520,7 @@ export function renderBacktestReportHtml(
     ? compactTrades.slice().reverse().slice(0, 200).map(t => `
         <tr>
           <td class="muted">#${t.id}</td>
-          <td><span class="side-tag ${t.side}">${t.side === "long" ? "Long" : "Short"}</span></td>
+          <td><span class="side-tag ${t.side}">${t.side === "long" ? "Long" : "Short"}${t.leverage > 1.05 ? ` ${t.leverage}x` : ""}</span>${t.isPartial ? ` <span class="muted">${Math.round(t.closedPct)}%</span>` : ""}</td>
           <td class="muted">${esc(t.entryIso)}</td>
           <td class="muted">${esc(t.exitIso)}</td>
           <td class="num">${t.entryPrice.toLocaleString("en-US")}</td>
@@ -619,9 +625,11 @@ export function renderBacktestReportHtml(
     <div class="kpi"><span class="kpi-k">Max drawdown</span><span class="kpi-v">${s.maxDrawdownPct.toFixed(2)}%</span></div>
     <div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">${s.sharpe !== null ? s.sharpe.toFixed(2) : "-"}</span></div>
     <div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">${s.profitFactor !== null ? s.profitFactor.toFixed(2) : "-"}</span></div>
-    <div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">${s.winRatePct !== null ? `${Math.round(s.winRatePct)}%` : "-"}</span></div>
+    <div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">${s.winRate !== null ? `${Math.round(s.winRate)}%` : "-"}</span></div>
     <div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">${s.closedTrades}</span></div>
     <div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">$${s.totalFeesUsd.toFixed(2)}</span></div>
+    ${Math.abs(s.totalFundingUsd) >= 0.01 ? `<div class="kpi"><span class="kpi-k">Net funding</span><span class="kpi-v ${s.totalFundingUsd > 0 ? "neg" : "pos"}">${s.totalFundingUsd > 0 ? "-" : "+"}$${Math.abs(s.totalFundingUsd).toFixed(2)}</span></div>` : ""}
+    ${s.avgLeverage !== null && s.avgLeverage > 1.05 ? `<div class="kpi"><span class="kpi-k">Avg leverage</span><span class="kpi-v">${s.avgLeverage.toFixed(1)}x</span></div>` : ""}
   </div>
 
   <section class="panel">

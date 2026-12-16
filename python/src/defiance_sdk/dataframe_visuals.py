@@ -68,8 +68,11 @@ def _clip(raw: str, max_chars: int) -> str:
 
 
 def _fmt_pct(v: float, digits: int = 2) -> str:
-    sign = "+" if v > 0 else "-" if v < 0 else ""
-    return f"{sign}{abs(v):.{digits}f}%"
+    rounded = round(abs(v), digits)
+    if rounded == 0:
+        return f"{0:.{digits}f}%"
+    sign = "+" if v > 0 else "-"
+    return f"{sign}{rounded:.{digits}f}%"
 
 
 def _fmt_usd(v: float) -> str:
@@ -343,12 +346,16 @@ def render_backtest_report_html(
         {
             "id": t.id,
             "side": t.side,
+            "isPartial": t.is_partial,
+            "closedPct": round(t.closed_pct, 1),
+            "leverage": round(t.leverage, 1),
             "entryIso": t.entry_iso[:16].replace("T", " "),
             "exitIso": t.exit_iso[:16].replace("T", " "),
             "entryPrice": round(t.entry_price, 4),
             "exitPrice": round(t.exit_price, 4),
             "pnlUsd": round(t.pnl_usd, 2),
             "returnPct": round(t.return_pct, 2),
+            "fundingUsd": round(t.funding_usd, 2),
             "holdBars": t.hold_bars,
             "exitReason": t.exit_reason,
             "triggerReason": t.trigger_reason,
@@ -367,18 +374,37 @@ def render_backtest_report_html(
         )
         folds_html = f'<section class="panel"><div class="panel-head"><h2>Walk-forward folds</h2><span class="meta">{len(result.walk_forward_folds)} equal splits</span></div><div class="table-wrap"><table><thead><tr><th>Fold</th><th>Window</th><th class="num">Return</th><th class="num">Buy &amp; Hold</th><th class="num">Max drawdown</th><th class="num">Sharpe</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
 
-    trade_rows = "".join(
-        f'<tr><td class="muted">#{t["id"]}</td><td><span class="side-tag {t["side"]}">{"Long" if t["side"] == "long" else "Short"}</span></td>'
-        f'<td class="muted">{_esc(t["entryIso"])}</td><td class="muted">{_esc(t["exitIso"])}</td>'
-        f'<td class="num">{t["entryPrice"]:,}</td><td class="num">{t["exitPrice"]:,}</td>'
-        f'<td class="num {"pos" if t["returnPct"] >= 0 else "neg"}">{_esc(_fmt_pct(t["returnPct"]))}</td>'
-        f'<td class="num {"pos" if t["pnlUsd"] >= 0 else "neg"}">{"+" if t["pnlUsd"] >= 0 else "-"}${abs(t["pnlUsd"]):.2f}</td>'
-        f'<td class="num muted">{t["holdBars"]}</td><td class="muted">{_esc(t["triggerReason"])}</td>'
-        f'<td class="muted">{_esc(t["exitReason"].replace("_", " "))}</td></tr>'
-        for t in reversed(trades_data[-200:])
-    ) or '<tr><td colspan="11" class="muted" style="text-align:center;padding:24px;">No closed trades on this window</td></tr>'
+    def _trade_row(t: dict) -> str:
+        side_lbl = "Long" if t["side"] == "long" else "Short"
+        lev_txt = f" {t['leverage']}x" if t["leverage"] > 1.05 else ""
+        part_txt = f' <span class="muted">{round(t["closedPct"])}%</span>' if t["isPartial"] else ""
+        ret_cls = "pos" if t["returnPct"] >= 0 else "neg"
+        pnl_cls = "pos" if t["pnlUsd"] >= 0 else "neg"
+        pnl_sign = "+" if t["pnlUsd"] >= 0 else "-"
+        return (
+            f'<tr><td class="muted">#{t["id"]}</td>'
+            f'<td><span class="side-tag {t["side"]}">{side_lbl}{lev_txt}</span>{part_txt}</td>'
+            f'<td class="muted">{_esc(t["entryIso"])}</td><td class="muted">{_esc(t["exitIso"])}</td>'
+            f'<td class="num">{t["entryPrice"]:,}</td><td class="num">{t["exitPrice"]:,}</td>'
+            f'<td class="num {ret_cls}">{_esc(_fmt_pct(t["returnPct"]))}</td>'
+            f'<td class="num {pnl_cls}">{pnl_sign}${abs(t["pnlUsd"]):.2f}</td>'
+            f'<td class="num muted">{t["holdBars"]}</td><td class="muted">{_esc(t["triggerReason"])}</td>'
+            f'<td class="muted">{_esc(t["exitReason"].replace("_", " "))}</td></tr>'
+        )
+
+    trade_rows = "".join(_trade_row(t) for t in reversed(trades_data[-200:])) or '<tr><td colspan="11" class="muted" style="text-align:center;padding:24px;">No closed trades on this window</td></tr>'
 
     s = result.stats
+    funding_kpi = (
+        f'<div class="kpi"><span class="kpi-k">Net funding</span><span class="kpi-v {"neg" if s.total_funding_usd > 0 else "pos"}">{"-" if s.total_funding_usd > 0 else "+"}${abs(s.total_funding_usd):.2f}</span></div>'
+        if abs(s.total_funding_usd) >= 0.01
+        else ""
+    )
+    lev_kpi = (
+        f'<div class="kpi"><span class="kpi-k">Avg leverage</span><span class="kpi-v">{s.avg_leverage:.1f}x</span></div>'
+        if s.avg_leverage is not None and s.avg_leverage > 1.05
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>{_esc(heading)} Defiance Backtest</title>
@@ -400,7 +426,7 @@ def render_backtest_report_html(
 </style></head><body><div class="shell">
 <div class="topbar"><div class="brand"><span class="brand-d">D</span><span>defiance.so</span></div><span class="meta">{_esc(result.pair)} {_esc(result.interval)} {_esc(result.from_iso[:10])} to {_esc(result.through_iso[:10])}</span></div>
 <div class="hero"><div><h1>{_esc(heading)}</h1><p>{_esc(result.description)}</p></div><div class="hero-right"><div class="hero-ret {"pos" if s.return_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.return_pct))}</div><div class="hero-eq">{_esc(_fmt_usd(s.end_equity))} ({_esc(_fmt_start(s.initial_cash))})</div></div></div>
-<div class="kpi-strip"><div class="kpi"><span class="kpi-k">Buy &amp; Hold</span><span class="kpi-v {"pos" if s.buy_hold_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.buy_hold_pct))}</span></div><div class="kpi"><span class="kpi-k">Max drawdown</span><span class="kpi-v">{s.max_drawdown_pct:.2f}%</span></div><div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">{f"{s.sharpe:.2f}" if s.sharpe is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">{f"{s.profit_factor:.2f}" if s.profit_factor is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">{f"{round(s.win_rate_pct)}%" if s.win_rate_pct is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">{s.closed_trades}</span></div><div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">${s.total_fees_usd:.2f}</span></div></div>
+<div class="kpi-strip"><div class="kpi"><span class="kpi-k">Buy &amp; Hold</span><span class="kpi-v {"pos" if s.buy_hold_pct >= 0 else "neg"}">{_esc(_fmt_pct(s.buy_hold_pct))}</span></div><div class="kpi"><span class="kpi-k">Max drawdown</span><span class="kpi-v">{s.max_drawdown_pct:.2f}%</span></div><div class="kpi"><span class="kpi-k">Sharpe ratio</span><span class="kpi-v">{f"{s.sharpe:.2f}" if s.sharpe is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Profit factor</span><span class="kpi-v">{f"{s.profit_factor:.2f}" if s.profit_factor is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Win rate</span><span class="kpi-v">{f"{round(s.win_rate_pct)}%" if s.win_rate_pct is not None else "-"}</span></div><div class="kpi"><span class="kpi-k">Closed trades</span><span class="kpi-v">{s.closed_trades}</span></div><div class="kpi"><span class="kpi-k">Fees paid</span><span class="kpi-v">${s.total_fees_usd:.2f}</span></div>{funding_kpi}{lev_kpi}</div>
 <section class="panel"><div class="panel-head"><h2>Shareable strategy card</h2><div class="controls"><div class="seg" id="fmtSeg"><button type="button" class="active" data-fmt="16:9">16:9 X</button><button type="button" data-fmt="4:5">4:5 Mobile</button></div><button type="button" class="btn" id="dlSvg">Download SVG</button><button type="button" class="btn btn-primary" id="dlPng">Download 2x PNG</button></div></div><div class="card-stage" id="cardStage">{card16}</div></section>
 <section class="panel"><div class="panel-head"><h2>Price &amp; trade markers</h2><span class="meta">{_esc(result.pair)} ({len(bars_data)} bars shown)</span></div><div class="canvas-box"><div class="tooltip" id="priceTip">Hover chart to inspect bars</div><canvas id="priceCanvas"></canvas></div></section>
 {folds_html}

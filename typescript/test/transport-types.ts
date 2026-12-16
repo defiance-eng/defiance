@@ -1,5 +1,35 @@
-import { DefianceClient, streamStudioChat } from "../dist/index.js";
+import { DefianceClient, backtestDataframe, streamStudioChat } from "../dist/index.js";
 const client = new DefianceClient();
+function checkDataframeTypes() {
+  const res = backtestDataframe(
+    [{ ts: 1700000000000, open: 100, high: 105, low: 98, close: 104, lev: 10, fr: 0.0001 }],
+    {
+      pair: "BTC-PERP",
+      leverage: 10,
+      leverageColumn: "lev",
+      makerFeeBps: 2,
+      takerFeeBps: 4,
+      fundingRateColumn: "fr",
+      fundingIntervalHours: 8,
+      trailingStopPct: 2.5,
+      breakevenTriggerPct: 3,
+      takeProfitTargets: [{ profitPct: 3, closePct: 30, ofInitial: true, moveStopToBreakeven: true }],
+      strategy: (_bar, ctx) => {
+        const _atr: number | null = ctx.atr;
+        void _atr;
+        if (!ctx.position) return { side: "long", orderType: "limit", leverage: 12 };
+        if (ctx.priceMovePct > 3) return { side: "reduce", pct: 30, reason: "TP1 hit" };
+        return { side: "update", stopLossPrice: ctx.position.entryPrice };
+      },
+    },
+  );
+  const _winRate: number | null = res.stats.winRate;
+  const _winRatePct: number | null = res.stats.winRatePct;
+  const _funding: number = res.stats.totalFundingUsd;
+  const _liqs: number = res.stats.liquidations;
+  void _winRate; void _winRatePct; void _funding; void _liqs;
+}
+void checkDataframeTypes;
 async function check() {
   const page = await client.markets.list({ limit: 2 });
   page.items;
