@@ -4,18 +4,18 @@ The Rust framework for agentic finance. Run local causal simulations with real p
 
 ## Install
 
-Requires Rust 1.89+. Add the `defiance` crate from `defiance-eng/defiance`:
+Requires Rust 1.89+. Add the `defiance` crate from `defiancelab/defiance`:
 
 ```toml
 [dependencies]
-defiance = { git = "https://github.com/defiance-eng/defiance" }
+defiance = { git = "https://github.com/defiancelab/defiance" }
 ```
 
 For offline local backtesting and chart export with zero HTTP dependencies:
 
 ```toml
 [dependencies]
-defiance = { git = "https://github.com/defiance-eng/defiance", default-features = false }
+defiance = { git = "https://github.com/defiancelab/defiance", default-features = false }
 ```
 
 ## Run a first replay

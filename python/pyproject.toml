@@ -35,7 +35,7 @@ dev = [
 [project.urls]
 Homepage = "https://defiance.so"
 Documentation = "https://docs.defiance.so"
-Repository = "https://github.com/defiance-eng/defiance"
+Repository = "https://github.com/defiancelab/defiance"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/defiance_sdk"]
