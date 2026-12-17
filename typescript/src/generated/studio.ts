@@ -1219,7 +1219,7 @@ export interface components {
             signal: {
                 asset: string;
                 /** @enum {string} */
-                comparator: "lte" | "gte" | "both";
+                comparator: "gte" | "lte" | "gt" | "lt" | "cross_up" | "cross_down" | "both";
                 currentValue: number | null;
                 distanceText: string;
                 indicator: string;
@@ -2981,7 +2981,8 @@ export interface operations {
                 book?: "0" | "1";
                 /** @description A cross-venue pair from the prediction-market registry. */
                 canonicalId?: string;
-                comparator?: "gte" | "lte" | "both";
+                /** @description Use gt or lt to exclude equality. Crossings require a previous observation. Both compares absolute magnitudes. */
+                comparator?: "gte" | "lte" | "gt" | "lt" | "cross_up" | "cross_down" | "both";
                 /** @description A second market to compare against. */
                 compareMarket?: string;
                 /** @description A second venue to compare against. */
