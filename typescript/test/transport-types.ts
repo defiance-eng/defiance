@@ -41,6 +41,17 @@ function checkDataframeTypes(rows: CustomCandle[], columns: CustomColumns) {
 }
 void checkDataframeTypes;
 async function check() {
+  const comparisons = ["lt", "gt", "cross_up", "cross_down", "lte", "gte", "both"] as const;
+  for (const comparator of comparisons) {
+    const monitor = await client.studio.request("GET", "/api/dee/live-monitor/", {
+      query: { asset: "BTC", interval: "4h", indicator: "sma_dist", window: 60, comparator, threshold: 0 },
+    });
+    const supported: (typeof comparisons)[number] = monitor.signal.comparator;
+    const echoed: typeof monitor.signal.comparator = comparator;
+    void supported; void echoed;
+  }
+  // @ts-expect-error Studio expects one of the documented comparisons.
+  await client.studio.request("GET", "/api/dee/live-monitor/", { query: { comparator: "less_than" } });
   const page = await client.markets.list({ limit: 2 });
   page.items;
   const rows = await client.studio.flowMarkets();
